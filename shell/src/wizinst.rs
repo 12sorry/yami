@@ -7,7 +7,6 @@
 
 use crate::app::Msg;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::io::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -63,11 +62,8 @@ impl Drop for Secret {
 
 /// собеседник по сокету — наш бинарь того же пользователя, запущенный под sudo
 fn same_user(s: &UnixStream) -> bool {
-    let mut cred = libc::ucred { pid: 0, uid: u32::MAX, gid: 0 };
-    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-    // SAFETY: getsockopt пишет не больше len байт в cred
-    let r = unsafe { libc::getsockopt(s.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, &mut cred as *mut _ as *mut libc::c_void, &mut len) };
-    if r != 0 || cred.uid != unsafe { libc::getuid() } || cred.pid <= 0 {
+    let Some(cred) = yami_px::os::peer_cred(s) else { return false };
+    if cred.uid != yami_px::os::uid() || cred.pid <= 0 {
         return false;
     }
     // в unit-тесте тестовый процесс сам подключается к своему сокету

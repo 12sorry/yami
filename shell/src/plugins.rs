@@ -30,10 +30,7 @@ pub struct Plug {
 
 /// SIGTERM группе процессов скрипта (pid = id группы: скрипт — её лидер)
 fn term(pid: &AtomicU32) {
-    let p = pid.load(Ordering::SeqCst);
-    if p > 0 {
-        unsafe { libc::kill(-(p as i32), libc::SIGTERM) };
-    }
+    yami_px::os::kill_pgid(pid.load(Ordering::SeqCst) as i32, libc::SIGTERM);
 }
 
 /// работающий модуль: флаг остановки и pid текущего запуска скрипта
@@ -290,7 +287,7 @@ mod run_tests {
         let (_, stop, pid) = first("t.sh");
         let c = child();
         stop.store(true, Ordering::SeqCst);
-        unsafe { libc::kill(pid.load(Ordering::SeqCst) as i32, libc::SIGTERM) };
+        yami_px::os::kill_pid(pid.load(Ordering::SeqCst) as i32, libc::SIGTERM);
         gone(c, "the shell crashed");
         // не исполняемый — значок ошибки
         let (got, _, _) = first("noexec");

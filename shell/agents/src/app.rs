@@ -390,12 +390,7 @@ impl App {
         let Some(pool) = s.pool.as_mut() else { return };
         let Some(stride) = pw.checked_mul(4) else { return };
         let Ok((buffer, bytes)) = pool.create_buffer(pw, ph, stride, wl_shm::Format::Argb8888) else { return };
-        if bytes.as_ptr().align_offset(std::mem::align_of::<u32>()) != 0 {
-            return;
-        }
-        let (out_ptr, out_len) = (bytes.as_mut_ptr() as *mut u32, bytes.len() / 4);
-        // SAFETY: slot-пул выравнивает буфер по 4 байтам, длина кратна 4, буфер живёт до attach
-        let out = unsafe { std::slice::from_raw_parts_mut(out_ptr, out_len) };
+        let Some(out) = yami_px::gfx::u32_buf_mut(bytes) else { return };
         if dim {
             out[0] = self.look.theme.bg.alpha(0.45).premul();
         } else {

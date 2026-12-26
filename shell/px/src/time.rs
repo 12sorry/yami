@@ -17,8 +17,7 @@ pub fn unix_now() -> u64 {
 }
 
 pub fn local_now() -> Tm {
-    let now = unsafe { libc::time(std::ptr::null_mut()) };
-    local_tm(now as i64)
+    local_tm(unix_now() as i64)
 }
 pub fn local_tm(t: i64) -> Tm {
     static TZ: std::sync::Once = std::sync::Once::new();

@@ -152,9 +152,7 @@ pub fn spawn_stream(send: impl Fn(Value) + Send + 'static) {
 }
 
 fn readable(fd: i32, ms: i32) -> bool {
-    let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
-    // SAFETY: один pollfd на стеке
-    unsafe { libc::poll(&mut p, 1, ms) > 0 }
+    yami_px::os::poll_readable(fd, ms)
 }
 
 fn refresh(send: &dyn Fn(Value), known: &mut Option<HashSet<u64>>) {

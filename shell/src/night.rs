@@ -33,10 +33,7 @@ impl Night {
         }
         // wlsunset сам возвращает гамму, когда завершается; ожидание и SIGKILL fallback — в фоне, без фриза UI
         let pid = c.id() as i32;
-        if pid > 0 {
-            // SAFETY: pid принадлежит ещё живому дочернему процессу c (try_wait вернул Ok(None))
-            unsafe { libc::kill(pid, libc::SIGTERM) };
-        }
+        yami_px::os::kill_pid(pid, libc::SIGTERM);
         std::thread::spawn(move || {
             let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
             loop {

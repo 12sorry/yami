@@ -170,7 +170,7 @@ pub fn signal(sig: &str, name: &str) {
     if name.is_empty() || name.len() > 32 || name.contains('/') || name.starts_with('-') {
         return;
     }
-    let me = unsafe { libc::getuid() };
+    let me = yami_px::os::uid();
     let self_pid = std::process::id();
     let Ok(rd) = std::fs::read_dir("/proc") else { return };
     for e in rd.flatten() {
@@ -184,8 +184,7 @@ pub fn signal(sig: &str, name: &str) {
         }
         let Ok(comm) = std::fs::read_to_string(dir.join("comm")) else { continue };
         if comm.trim_end_matches('\n') == name {
-            // SAFETY: pid принадлежит текущему UID, проверен > 1 и != self_pid
-            unsafe { libc::kill(pid as libc::pid_t, num) };
+            yami_px::os::kill_pid(pid as i32, num);
         }
     }
 }

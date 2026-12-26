@@ -58,12 +58,19 @@ impl App {
             self.surfs.insert(id, s);
             return;
         }
-        // HiDPI: буфер в физических пикселях, холст — логический, потом увеличение
+        // HiDPI: рисуем напрямую в буфер физических пикселей с логическими координатами
         let (pw, ph) = if scaled || s.viewport.is_none() || s.scale == 1.0 { (bw, bh) } else { crate::gfx::phys(bw, bh, s.scale) };
         if pw <= 0 || ph <= 0 {
             self.surfs.insert(id, s);
             return;
         }
+        // появление: считаем до заимствования `s.pool`, чтобы не держать `&s` одновременно с `&mut s.pool`
+        let group = anim_group(&s.kind);
+        let style = yami_px::gfx::Reveal::from_id(self.st.set.reveal_for(group, s.closing));
+        let (k, finished) = match s.kind {
+            SKind::Modal | SKind::Popup | SKind::Menu | SKind::Dim | SKind::Catcher | SKind::Osd | SKind::EditBar | SKind::Widget(_) | SKind::Dock | SKind::CurtainBadge => reveal_of(&self.st, &s, group),
+            _ => (1.0, true),
+        };
         let up = (pw, ph) != (bw, bh);
         let Some(need) = (pw as usize).checked_mul(ph as usize).and_then(|n| n.checked_mul(4)) else {
             self.surfs.insert(id, s);
@@ -88,12 +95,10 @@ impl App {
             self.surfs.insert(id, s);
             return;
         };
-        if bytes.as_ptr().align_offset(std::mem::align_of::<u32>()) != 0 {
+        let Some(out) = yami_px::gfx::u32_buf_mut(bytes) else {
             self.surfs.insert(id, s);
             return;
-        }
-        let (out_ptr, out_len) = (bytes.as_mut_ptr() as *mut u32, bytes.len() / 4);
-        let out = unsafe { std::slice::from_raw_parts_mut(out_ptr, out_len) };
+        };
         let eff_scale = if up { s.scale } else { 1.0 };
         let scale_120 = (eff_scale * 120.0).round().clamp(12.0, 1200.0) as u16;
         self.res.fonts.set_scale(scale_120);
@@ -116,13 +121,6 @@ impl App {
             };
             ui.cv.clear(CLEAR);
             let st = &self.st;
-            // появление: проявление узором группы (настройки → анимации) + всплытие
-            let group = anim_group(&s.kind);
-            let style = yami_px::gfx::Reveal::from_id(st.set.reveal_for(group, s.closing));
-            let (k, finished) = match s.kind {
-                SKind::Modal | SKind::Popup | SKind::Menu | SKind::Dim | SKind::Catcher | SKind::Osd | SKind::EditBar | SKind::Widget(_) | SKind::Dock | SKind::CurtainBadge => reveal_of(st, &s, group),
-                _ => (1.0, true),
-            };
             if !finished {
                 ui.anim = true;
             }
@@ -196,7 +194,6 @@ impl App {
         }
         // тот же кадр, что уже у композитора (часы без секунд, датчики не сдвинулись): не отдавать —
         // композитору нечего пересобирать. Обои, скриншот и шторка рисуются один раз и так
-        let out = unsafe { std::slice::from_raw_parts(out_ptr, out_len) };
         let hash = if s.anim || done_closing || matches!(s.kind, SKind::Wall | SKind::Curtain) { 0 } else { frame_hash(out, [s.w, s.h, pw, ph]) };
         if hash != 0 && hash == s.drawn && s.input == s.input_set && blur == s.blur_set {
             drop(buffer);

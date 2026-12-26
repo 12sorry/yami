@@ -593,7 +593,7 @@ impl App {
                 } else {
                     line.split_once('\t').map(|x| x.1.trim().to_string()).unwrap_or_default()
                 };
-                let ts = unsafe { libc::time(std::ptr::null_mut()) };
+                let ts = yami_px::time::unix_now() as i64;
                 pins.insert(0, Pin { id, file, mime: mime.into(), image: ext != "txt", name, ts });
                 save_pins(&pins);
             }

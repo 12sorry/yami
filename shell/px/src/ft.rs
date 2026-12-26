@@ -96,6 +96,8 @@ struct SlotRec {
 
 struct Lib {
     lib: P,
+    #[cfg(test)]
+    version: (i32, i32, i32),
     new_memory_face: unsafe extern "C" fn(P, *const u8, c_long, c_long, *mut *mut FaceRec) -> c_int,
     set_char_size: unsafe extern "C" fn(*mut FaceRec, c_long, c_long, c_uint, c_uint) -> c_int,
     get_char_index: unsafe extern "C" fn(*mut FaceRec, c_ulong) -> c_uint,
@@ -117,6 +119,23 @@ const LOAD_NO_BITMAP: i32 = 1 << 3;
 const HINT: i32 = 1 << 5;
 const PIXEL_MODE_GRAY: u8 = 2;
 
+/// Загрузить символ C-библиотеки в указатель функции `T`.
+/// SAFETY: `h` — живой дескриптор `dlopen`, `name` — нуль-терминированное имя, `T` — точная сигнатура из freetype.h.
+unsafe fn load_sym<T: Copy>(h: P, name: &str) -> Option<T> {
+    assert_eq!(std::mem::size_of::<T>(), std::mem::size_of::<P>());
+    let p = libc::dlsym(h, name.as_ptr().cast());
+    if p.is_null() {
+        return None;
+    }
+    Some(std::mem::transmute_copy(&p))
+}
+
+/// Версия загруженной libfreetype (major, minor, patch); `None` — FreeType отключён или недоступен.
+#[cfg(test)]
+pub fn version() -> Option<(i32, i32, i32)> {
+    lib().map(|l| l.version)
+}
+
 fn lib() -> Option<&'static Lib> {
     static L: OnceLock<Option<Lib>> = OnceLock::new();
     L.get_or_init(|| {
@@ -128,27 +147,39 @@ fn lib() -> Option<&'static Lib> {
             let h = unsafe { libc::dlopen(n.as_ptr().cast(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
             (!h.is_null()).then_some(h)
         })?;
-        let sym = |name: &str| -> Option<P> {
-            // SAFETY: имя с нулём на конце, h — открытая библиотека
-            let p = unsafe { libc::dlsym(h, name.as_ptr().cast()) };
-            (!p.is_null()).then_some(p)
-        };
         let load = || -> Option<Lib> {
             // SAFETY: типы — из freetype.h для этих символов
             unsafe {
-                let init: unsafe extern "C" fn(*mut P) -> c_int = std::mem::transmute(sym("FT_Init_FreeType\0")?);
+                let init: unsafe extern "C" fn(*mut P) -> c_int = load_sym(h, "FT_Init_FreeType\0")?;
+                let lib_ver: unsafe extern "C" fn(P, *mut c_int, *mut c_int, *mut c_int) = load_sym(h, "FT_Library_Version\0")?;
+                let done: Option<unsafe extern "C" fn(P) -> c_int> = load_sym(h, "FT_Done_FreeType\0");
                 let l = Lib {
                     lib: std::ptr::null_mut(),
-                    new_memory_face: std::mem::transmute::<P, unsafe extern "C" fn(P, *const u8, c_long, c_long, *mut *mut FaceRec) -> c_int>(sym("FT_New_Memory_Face\0")?),
-                    set_char_size: std::mem::transmute::<P, unsafe extern "C" fn(*mut FaceRec, c_long, c_long, c_uint, c_uint) -> c_int>(sym("FT_Set_Char_Size\0")?),
-                    get_char_index: std::mem::transmute::<P, unsafe extern "C" fn(*mut FaceRec, c_ulong) -> c_uint>(sym("FT_Get_Char_Index\0")?),
-                    load_glyph: std::mem::transmute::<P, unsafe extern "C" fn(*mut FaceRec, c_uint, i32) -> c_int>(sym("FT_Load_Glyph\0")?),
+                    #[cfg(test)]
+                    version: (0, 0, 0),
+                    new_memory_face: load_sym(h, "FT_New_Memory_Face\0")?,
+                    set_char_size: load_sym(h, "FT_Set_Char_Size\0")?,
+                    get_char_index: load_sym(h, "FT_Get_Char_Index\0")?,
+                    load_glyph: load_sym(h, "FT_Load_Glyph\0")?,
                 };
                 let mut lib: P = std::ptr::null_mut();
                 if init(&mut lib) != 0 || lib.is_null() {
                     return None;
                 }
-                Some(Lib { lib, ..l })
+                let (mut maj, mut min, mut pat): (c_int, c_int, c_int) = (0, 0, 0);
+                lib_ver(lib, &mut maj, &mut min, &mut pat);
+                if maj != 2 {
+                    if let Some(d) = done {
+                        d(lib);
+                    }
+                    return None;
+                }
+                Some(Lib {
+                    lib,
+                    #[cfg(test)]
+                    version: (maj, min, pat),
+                    ..l
+                })
             }
         };
         let res = load();
@@ -324,5 +355,26 @@ mod tests {
         assert!(unsafe { copy_bitmap(raw.as_ptr(), 4, 2, 3) }.is_none());
         assert!(unsafe { copy_bitmap(std::ptr::null(), 2, 2, 2) }.is_none());
         assert!(unsafe { copy_bitmap(raw.as_ptr(), 5000, 2, 5000) }.is_none());
+    }
+
+    #[test]
+    fn freetype_version_and_abi_smoke() {
+        let Some((maj, _min, _pat)) = super::version() else { return };
+        assert_eq!(maj, 2);
+        let Ok(out) = std::process::Command::new("fc-match").args(["-f", "%{file}", "sans-serif"]).output() else { return };
+        let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if path.is_empty() {
+            return;
+        }
+        let Ok(bytes) = std::fs::read(&path) else { return };
+        let leaked: &'static [u8] = Box::leak(bytes.into_boxed_slice());
+        let Some(face) = super::face(&format!("test:{path}"), leaked, 0) else { return };
+        let (asc, desc) = face.metrics(16.0).expect("metrics");
+        assert!(asc > 0 && desc >= 0);
+        let adv = face.advance(16.0, 'H').expect("advance");
+        assert!(adv > 0);
+        let g = face.glyph(16.0, 'H').expect("glyph");
+        assert!(g.w > 0 && g.h > 0 && g.cov.len() == (g.w * g.h) as usize);
+        assert!(g.cov.iter().any(|&v| v > 0));
     }
 }

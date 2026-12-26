@@ -293,33 +293,23 @@ pub fn spawn(tx: calloop::channel::Sender<Msg>) {
 /// ждать, пока появится сокет службы (или минуту: служба могла не создать его вовсе)
 fn wait_socket() {
     let Some(dir) = sock().parent().map(|p| p.to_path_buf()) else { return };
-    let Ok(c) = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()) else { return };
-    // SAFETY: inotify на свою папку; дескриптор закрывается здесь же
-    unsafe {
-        let fd = libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK);
-        if fd < 0 {
-            std::thread::sleep(Duration::from_secs(30));
-            return;
-        }
-        libc::inotify_add_watch(fd, c.as_ptr(), libc::IN_CREATE | libc::IN_MOVED_TO);
-        // сокет мог появиться между попыткой и подпиской
-        if !sock().exists() {
-            let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
-            let mut buf = [0u8; 4096];
-            let until = Instant::now() + Duration::from_secs(600);
-            while Instant::now() < until && !sock().exists() {
-                let r = libc::poll(&mut p, 1, 60_000);
-                if r > 0 {
-                    if (p.revents & (libc::POLLERR | libc::POLLNVAL | libc::POLLHUP)) != 0 {
-                        break;
-                    }
-                    if (p.revents & libc::POLLIN) != 0 {
-                        while libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) > 0 {}
-                    }
-                }
+    let Some(ino) = yami_px::os::Inotify::new() else {
+        std::thread::sleep(Duration::from_secs(30));
+        return;
+    };
+    ino.add_watch(&dir, libc::IN_CREATE | libc::IN_MOVED_TO);
+    // сокет мог появиться между попыткой и подпиской
+    if !sock().exists() {
+        let until = Instant::now() + Duration::from_secs(600);
+        while Instant::now() < until && !sock().exists() {
+            let (ra, _) = yami_px::os::poll_two(ino.as_raw_fd(), None, 60_000);
+            if (ra & (libc::POLLERR | libc::POLLNVAL | libc::POLLHUP)) != 0 {
+                break;
+            }
+            if (ra & libc::POLLIN) != 0 {
+                ino.drain();
             }
         }
-        libc::close(fd);
     }
     std::thread::sleep(Duration::from_millis(150));
 }

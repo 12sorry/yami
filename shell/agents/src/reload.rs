@@ -4,7 +4,6 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, Write};
-use std::os::unix::io::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -47,8 +46,7 @@ fn lock_path() -> Option<PathBuf> {
 pub fn single_instance() -> Option<Option<File>> {
     let Some(p) = lock_path() else { return Some(None) };
     let Ok(mut f) = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(p) else { return Some(None) };
-    // SAFETY: flock на своём открытом файле; снимается при закрытии
-    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+    if !yami_px::os::try_lock_exclusive(&f) {
         return None;
     }
     let _ = f.set_len(0);
@@ -61,8 +59,7 @@ pub fn single_instance() -> Option<Option<File>> {
 /// pid запущенного экземпляра: файл замка занят
 pub fn running_pid() -> Option<i32> {
     let mut f = OpenOptions::new().read(true).write(true).open(lock_path()?).ok()?;
-    // SAFETY: проба на своём открытом файле
-    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+    if yami_px::os::try_lock_exclusive(&f) {
         return None;
     }
     // если попали в окно между flock и write нового экземпляра — чуть ждём
@@ -86,8 +83,7 @@ fn parse_pid(s: &str) -> Option<i32> {
 pub fn signal() -> i32 {
     match running_pid() {
         Some(pid) if pid > 0 => {
-            // SAFETY: pid > 0 проверен, сигнал уходит конкретному процессу из файла замка
-            unsafe { libc::kill(pid, libc::SIGHUP) };
+            yami_px::os::kill_pid(pid, libc::SIGHUP);
             0
         }
         // не запущен: запуск и есть перечитывание. Служба живёт дольше того, кто её позвал: чужие

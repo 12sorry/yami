@@ -12,12 +12,10 @@ use std::process::{Command, Stdio};
 /// файл держится открытым, пока жив замок: закрытие снимает flock
 pub struct Lock(#[allow(dead_code)] std::fs::File);
 pub fn lock() -> Option<Lock> {
-    use std::os::unix::io::AsRawFd;
     let p = yami_px::paths::cache_dir().join("yami/update.lock");
     let _ = std::fs::create_dir_all(p.parent()?);
     let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(p).ok()?;
-    // SAFETY: flock на своём открытом файле; снимается при закрытии
-    (unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0).then_some(Lock(f))
+    yami_px::os::try_lock_exclusive(&f).then_some(Lock(f))
 }
 
 /// шаг установки: в терминал и в шелл (вкладка показывает, где мы)
@@ -383,7 +381,7 @@ fn reload_after_rollback() {
         if let Ok(s) = std::fs::read_to_string(rd.join("yami-agents.lock")) {
             if let Ok(pid) = s.trim().parse::<i32>() {
                 if pid > 1 {
-                    unsafe { libc::kill(pid, libc::SIGTERM) };
+                    yami_px::os::kill_pid(pid, libc::SIGTERM);
                 }
             }
         }

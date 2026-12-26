@@ -33,8 +33,7 @@ pub fn dir() -> PathBuf {
 
 /// экран входа установлен и папка вида — наша
 pub fn writable() -> bool {
-    let Ok(c) = std::ffi::CString::new(dir().to_string_lossy().as_bytes()) else { return false };
-    unsafe { libc::access(c.as_ptr(), libc::W_OK) == 0 }
+    yami_px::os::access_writable(&dir())
 }
 
 /// yami-greet: установленный установщиком, а у сборки пакетного менеджера (Nix) — рядом с шеллом

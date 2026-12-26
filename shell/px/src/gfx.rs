@@ -1521,6 +1521,15 @@ pub fn phys(w: i32, h: i32, scale: f64) -> (i32, i32) {
     (((w as f64) * scale).round().max(1.0) as i32, ((h as f64) * scale).round().max(1.0) as i32)
 }
 
+/// Безопасно представить байтовый shm-буфер как `&mut [u32]`, проверив выравнивание и кратность 4.
+pub fn u32_buf_mut(bytes: &mut [u8]) -> Option<&mut [u32]> {
+    if !bytes.len().is_multiple_of(4) || bytes.as_ptr().align_offset(std::mem::align_of::<u32>()) != 0 {
+        return None;
+    }
+    // SAFETY: длина кратна 4, указатель выровнен по u32, владение срезом уникально на время жизни `&mut [u8]`
+    Some(unsafe { std::slice::from_raw_parts_mut(bytes.as_mut_ptr().cast::<u32>(), bytes.len() / 4) })
+}
+
 /// Пиксельно-точное увеличение (ближайший сосед) логического холста src (w×h) в буфер dst
 /// (pw×ph): на 4K с масштабом 2 каждый пиксель шелла — ровно 2×2, без мыла от
 /// билинейного растяжения композитором. Дробный масштаб даёт чуть неровные клетки, но чётко.

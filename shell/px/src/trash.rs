@@ -7,8 +7,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 pub fn uid() -> u32 {
-    // SAFETY: getuid не ошибается и ничего не трогает
-    unsafe { libc::getuid() }
+    crate::os::uid()
 }
 
 pub fn home_trash() -> PathBuf {

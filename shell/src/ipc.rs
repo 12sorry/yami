@@ -8,12 +8,11 @@ use crate::config::Settings;
 use calloop::channel::Sender;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::io::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 
 pub fn path() -> PathBuf {
-    let dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| format!("/run/user/{}", unsafe { libc::getuid() }));
+    let dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| format!("/run/user/{}", yami_px::os::uid()));
     PathBuf::from(dir).join("yami-shell.sock")
 }
 
@@ -41,7 +40,7 @@ pub fn serve(tx: Sender<Msg>) {
     // замок экземпляра до удаления/создания сокета: два одновременных запуска не перетрут сокет друг друга
     let lock_path = p.with_extension("lock");
     if let Ok(f) = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&lock_path) {
-        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        if !yami_px::os::try_lock_exclusive(&f) {
             eprintln!("{}", crate::tf!("yami-shell уже запущен", "yami-shell is already running", "yami-shell já está em execução"));
             std::process::exit(0);
         }
@@ -106,11 +105,7 @@ pub fn serve(tx: Sender<Msg>) {
 
 /// собеседник — процесс того же пользователя
 fn same_user(s: &UnixStream) -> bool {
-    let mut cred = libc::ucred { pid: 0, uid: u32::MAX, gid: 0 };
-    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-    // SAFETY: getsockopt пишет не больше len байт в cred
-    let r = unsafe { libc::getsockopt(s.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, &mut cred as *mut _ as *mut libc::c_void, &mut len) };
-    r == 0 && cred.uid == unsafe { libc::getuid() }
+    yami_px::os::peer_cred(s).is_some_and(|c| c.uid == yami_px::os::uid())
 }
 
 impl crate::app::App {

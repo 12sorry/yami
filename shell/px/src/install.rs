@@ -408,7 +408,7 @@ fn stop_running_daemon(name: &str, bin: &Path) {
         return;
     }
     use std::os::unix::fs::MetadataExt;
-    let me_uid = unsafe { libc::getuid() };
+    let me_uid = crate::os::uid();
     let self_pid = std::process::id();
     let Ok(rd) = std::fs::read_dir("/proc") else { return };
     for e in rd.flatten() {
@@ -430,8 +430,7 @@ fn stop_running_daemon(name: &str, bin: &Path) {
                 continue;
             }
         }
-        // SAFETY: pid принадлежит текущему UID и != self_pid
-        unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+        crate::os::kill_pid(pid as i32, libc::SIGTERM);
     }
 }
 

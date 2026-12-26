@@ -51,7 +51,7 @@ pub fn home() -> PathBuf {
     if let Some(h) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
         return PathBuf::from(h);
     }
-    let uid = unsafe { libc::getuid() };
+    let uid = crate::os::uid();
     if let Some((_, dir)) = passwd_entry(uid) {
         if dir.is_absolute() {
             return dir;
@@ -237,7 +237,7 @@ pub fn self_exe() -> PathBuf {
 pub fn pids(exe: &str, arg: &str) -> Vec<u32> {
     use std::os::unix::fs::MetadataExt;
     let Ok(rd) = std::fs::read_dir("/proc") else { return vec![] };
-    let me = unsafe { libc::getuid() };
+    let me = crate::os::uid();
     rd.flatten()
         .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
         // cmdline чужих процессов читается всем: владелец папки /proc/PID — их uid

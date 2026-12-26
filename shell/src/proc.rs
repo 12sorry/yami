@@ -27,14 +27,8 @@ pub fn curl_get(secs: u32, max: u64, url: &str, q: &[(&str, String)]) -> std::pr
 /// падении шелла и при перезапуске (exec в том же pid уничтожает нити, их дети получают сигнал).
 /// Без этого каждый `yami restart` и каждое обновление оставляли по живой копии каждого из них
 pub fn owned(cmd: &mut std::process::Command) -> &mut std::process::Command {
-    use std::os::unix::process::CommandExt;
-    // SAFETY: между fork и exec только prctl
-    unsafe {
-        cmd.pre_exec(|| {
-            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-            Ok(())
-        })
-    }
+    yami_px::os::set_pdeathsig(cmd, libc::SIGTERM);
+    cmd
 }
 
 /// исполняемый файл bin в PATH или в ~/.local/bin (туда ставит установщик): yami-files, yami-view и

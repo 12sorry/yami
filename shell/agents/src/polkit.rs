@@ -106,7 +106,7 @@ fn user_name(uid: u32) -> Option<String> {
 
 /// за кого входить: сам пользователь, если он в списке, иначе первый (обычно root)
 fn pick(ids: &[(String, HashMap<String, OwnedValue>)]) -> Option<String> {
-    let me = unsafe { libc::getuid() };
+    let me = yami_px::os::uid();
     let uids: Vec<u32> = ids
         .iter()
         .filter(|(k, _)| k == "unix-user")
@@ -185,11 +185,10 @@ fn session(user: &str, cookie: &str, tx: &Sender<Msg>, rx: &mpsc::Receiver<Optio
         }
         let stdin_arc = Arc::new(Mutex::new(Some(i)));
         let stdin_kill = stdin_arc.clone();
-        let pid = ch.id() as libc::pid_t;
+        let pid = ch.id() as i32;
         *abort.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
             let _ = stdin_kill.lock().unwrap_or_else(|e| e.into_inner()).take();
-            // SAFETY: wait() возможен только после удаления обработчика под тем же замком
-            unsafe { libc::kill(pid, libc::SIGKILL) };
+            yami_px::os::kill_pid(pid, libc::SIGKILL);
         }));
         if cancelled.load(Ordering::SeqCst) {
             if let Some(f) = abort.lock().unwrap_or_else(|e| e.into_inner()).take() {

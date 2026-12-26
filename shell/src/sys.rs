@@ -409,13 +409,7 @@ impl Sys {
 }
 
 fn nix_statvfs(path: &str) -> Result<f32, ()> {
-    let c = std::ffi::CString::new(path).map_err(|_| ())?;
-    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
-        return Err(());
-    }
-    let total = st.f_blocks as f64 * st.f_frsize as f64;
-    let free = st.f_bavail as f64 * st.f_frsize as f64;
+    let (total, free) = yami_px::os::statvfs_bytes(std::path::Path::new(path)).ok_or(())?;
     Ok(if total > 0.0 { (1.0 - free / total) as f32 } else { 0.0 })
 }
 
@@ -424,26 +418,7 @@ fn local_ip(iface: &str) -> String {
     if iface.is_empty() {
         return String::new();
     }
-    let mut all: *mut libc::ifaddrs = std::ptr::null_mut();
-    if unsafe { libc::getifaddrs(&mut all) } != 0 {
-        return String::new();
-    }
-    let mut out = String::new();
-    let mut p = all;
-    while !p.is_null() {
-        let a = unsafe { &*p };
-        p = a.ifa_next;
-        if a.ifa_addr.is_null() || a.ifa_name.is_null() || unsafe { (*a.ifa_addr).sa_family } as i32 != libc::AF_INET {
-            continue;
-        }
-        if unsafe { std::ffi::CStr::from_ptr(a.ifa_name) }.to_bytes() == iface.as_bytes() {
-            let sin = unsafe { &*(a.ifa_addr as *const libc::sockaddr_in) };
-            out = std::net::Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr)).to_string();
-            break;
-        }
-    }
-    unsafe { libc::freeifaddrs(all) };
-    out
+    yami_px::os::ipv4_for_iface(iface)
 }
 
 /// 1536 → «1.5K», в байтах в секунду

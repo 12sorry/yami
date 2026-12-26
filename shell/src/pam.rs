@@ -90,7 +90,7 @@ fn system_service() -> Option<&'static str> {
 
 pub fn check(password: &str) -> bool {
     let dir = crate::config::state_dir().join("pam");
-    let Some(uname) = yami_px::paths::passwd_name(unsafe { libc::getuid() }) else { return false };
+    let Some(uname) = yami_px::paths::passwd_name(yami_px::os::uid()) else { return false };
     let Ok(user) = CString::new(uname) else { return false };
     let mut sys = if local_user(user.to_bytes()) { None } else { system_service() };
     if sys.is_none() {

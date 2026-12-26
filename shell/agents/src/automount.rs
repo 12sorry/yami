@@ -279,14 +279,8 @@ fn mount(v: &Vol) -> Result<Option<String>, String> {
 
 /// дочерний процесс умирает вместе с нитью, которая его ждёт (замена бинаря на месте)
 fn owned(c: &mut Command) -> &mut Command {
-    use std::os::unix::process::CommandExt;
-    // SAFETY: prctl безопасен между fork и exec
-    unsafe {
-        c.pre_exec(|| {
-            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-            Ok(())
-        })
-    }
+    yami_px::os::set_pdeathsig(c, libc::SIGTERM);
+    c
 }
 
 /// заперт ли экран: шелл yami ставит метку; у остальных спрашиваем logind напрямую по D-Bus

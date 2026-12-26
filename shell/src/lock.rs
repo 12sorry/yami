@@ -225,11 +225,7 @@ impl App {
         let Some(pool) = ls.pool.as_mut() else { return };
         let Some(stride) = pw.checked_mul(4) else { return };
         let Ok((buffer, bytes)) = pool.create_buffer(pw, ph, stride, wl_shm::Format::Argb8888) else { return };
-        if bytes.as_ptr().align_offset(std::mem::align_of::<u32>()) != 0 {
-            return;
-        }
-        let (out_ptr, out_len) = (bytes.as_mut_ptr() as *mut u32, bytes.len() / 4);
-        let out = unsafe { std::slice::from_raw_parts_mut(out_ptr, out_len) };
+        let Some(out) = yami_px::gfx::u32_buf_mut(bytes) else { return };
         let eff_scale = if up { ls.scale } else { 1.0 };
         let scale_120 = (eff_scale * 120.0).round().clamp(12.0, 1200.0) as u16;
         self.res.fonts.set_scale(scale_120);

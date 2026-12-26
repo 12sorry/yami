@@ -5,33 +5,23 @@
 
 use crate::app::Msg;
 use calloop::channel::Sender;
-use std::ffi::CString;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
+use yami_px::os::{poll_two, EventFd, Inotify};
 
 static WANT: AtomicBool = AtomicBool::new(false);
 static RUNNING: AtomicBool = AtomicBool::new(false);
-static WAKE_FD: AtomicI32 = AtomicI32::new(-1);
+static WAKE: OnceLock<Option<EventFd>> = OnceLock::new();
 
-fn wake_watch() {
-    let fd = WAKE_FD.load(Ordering::Acquire);
-    if fd >= 0 {
-        let one: u64 = 1;
-        // SAFETY: eventfd живёт до конца процесса
-        unsafe { libc::write(fd, &one as *const u64 as *const libc::c_void, 8) };
-    }
+fn wake_fd() -> Option<&'static EventFd> {
+    WAKE.get_or_init(EventFd::new).as_ref()
 }
 
-fn ensure_wake() -> i32 {
-    let fd = WAKE_FD.load(Ordering::Acquire);
-    if fd >= 0 {
-        return fd;
+fn wake_watch() {
+    if let Some(efd) = WAKE.get().and_then(|o| o.as_ref()) {
+        efd.notify();
     }
-    // SAFETY: eventfd для немедленного пробуждения poll при переключении WANT
-    let n = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
-    if n >= 0 && WAKE_FD.compare_exchange(-1, n, Ordering::AcqRel, Ordering::Acquire).is_err() {
-        unsafe { libc::close(n) };
-    }
-    WAKE_FD.load(Ordering::Acquire)
 }
 
 fn devices() -> Vec<String> {
@@ -84,64 +74,46 @@ pub fn want(on: bool, tx: &Sender<Msg>) {
 
 /// true — вышла, потому что больше не нужна; false — inotify нет или шелл уходит
 fn watch(tx: &Sender<Msg>) -> bool {
-    // SAFETY: IN_NONBLOCK защищает слив очереди от вечного чтения; fd закрывается здесь же
-    let mut fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
-    if fd < 0 {
-        return false;
-    }
-    let wfd = ensure_wake();
+    let Some(mut ino) = Inotify::new() else { return false };
+    let wake = wake_fd();
     let mut watched: Vec<String> = vec![];
     let mut last: Option<Vec<String>> = None;
-    let mut buf = [0u8; 4096];
     while WANT.load(Ordering::Relaxed) {
         let now = devices();
         if now != watched {
             for d in &now {
-                if let Ok(c) = CString::new(d.as_str()) {
-                    unsafe { libc::inotify_add_watch(fd, c.as_ptr(), libc::IN_OPEN | libc::IN_CLOSE_WRITE | libc::IN_CLOSE_NOWRITE) };
-                }
+                ino.add_watch(Path::new(d), libc::IN_OPEN | libc::IN_CLOSE_WRITE | libc::IN_CLOSE_NOWRITE);
             }
             watched = now;
         }
         let u = if watched.is_empty() { vec![] } else { users() };
         if last.as_ref() != Some(&u) {
             if tx.send(Msg::Camera(u.clone())).is_err() {
-                unsafe { libc::close(fd) };
                 return false;
             }
             last = Some(u);
         }
         // ждать события камеры не дольше 30 с (или мгновенно проснуться по eventfd при смене WANT)
-        let mut pfds = [
-            libc::pollfd { fd, events: libc::POLLIN, revents: 0 },
-            libc::pollfd { fd: wfd, events: libc::POLLIN, revents: 0 },
-        ];
-        let nfds = if wfd >= 0 { 2 } else { 1 };
-        let r = unsafe { libc::poll(pfds.as_mut_ptr(), nfds, 30_000) };
-        if r > 0 {
-            if nfds == 2 && (pfds[1].revents & libc::POLLIN) != 0 {
-                let mut v = 0u64;
-                unsafe { libc::read(wfd, &mut v as *mut u64 as *mut libc::c_void, 8) };
-            }
-            if (pfds[0].revents & (libc::POLLERR | libc::POLLNVAL | libc::POLLHUP)) != 0 {
-                // сломанный дескриптор: пересоздать inotify вместо 100% CPU цикла
-                unsafe { libc::close(fd) };
-                fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
-                if fd < 0 {
-                    return false;
-                }
-                watched.clear();
-                std::thread::sleep(std::time::Duration::from_millis(250));
-                continue;
-            }
-            if (pfds[0].revents & libc::POLLIN) != 0 {
-                while unsafe { libc::read(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) } > 0 {}
-                // открытие и закрытие идут пачкой: дать программе договорить
-                std::thread::sleep(std::time::Duration::from_millis(150));
-                while unsafe { libc::read(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) } > 0 {}
+        let (ra, rb) = poll_two(ino.as_raw_fd(), wake.map(EventFd::as_raw_fd), 30_000);
+        if (rb & libc::POLLIN) != 0 {
+            if let Some(efd) = wake {
+                efd.drain();
             }
         }
+        if (ra & (libc::POLLERR | libc::POLLNVAL | libc::POLLHUP)) != 0 {
+            // сломанный дескриптор: пересоздать inotify вместо 100% CPU цикла
+            let Some(next) = Inotify::new() else { return false };
+            ino = next;
+            watched.clear();
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            continue;
+        }
+        if (ra & libc::POLLIN) != 0 {
+            ino.drain();
+            // открытие и закрытие идут пачкой: дать программе договорить
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            ino.drain();
+        }
     }
-    unsafe { libc::close(fd) };
     true
 }
