@@ -303,7 +303,11 @@ impl App {
             "login" => self.st.settings.login_probe = crate::login::probe(),
             "look" if self.st.settings.sets.is_none() => self.sets_load(),
             "phone" => self.phone_tab_open(),
-            "net" => crate::net::refresh_wifi(self.tx.clone()),
+            "net" => {
+                self.st.sys.sample_with(self.sys_want(false), true);
+                crate::net::refresh_wifi(self.tx.clone());
+            }
+            "widgets" => self.st.sys.sample_with(self.sys_want(false), true),
             "bt" => crate::net::refresh_bt(self.tx.clone()),
             "backups" => self.bak_open(),
             _ => {}

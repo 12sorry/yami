@@ -987,15 +987,21 @@ impl<'a> Canvas<'a> {
         if self.style.smooth && (img.w != o.w || img.h != o.h) {
             let down = img.w > o.w.saturating_mul(2) || img.h > o.h.saturating_mul(2);
             let iw = img.w as usize;
-            for py in d.y..d.bottom() {
-                let dy = py - o.y;
-                if down {
-                    let sy0 = (dy as i64 * img.h as i64 / o.h as i64) as i32;
-                    let sy1 = (((dy + 1) as i64 * img.h as i64 + o.h as i64 - 1) / o.h as i64).clamp(sy0 as i64 + 1, img.h as i64) as i32;
-                    for px in d.x..d.right() {
+            if down {
+                let xs: Vec<(i32, i32)> = (d.x..d.right())
+                    .map(|px| {
                         let dx = px - o.x;
                         let sx0 = (dx as i64 * img.w as i64 / o.w as i64) as i32;
                         let sx1 = (((dx + 1) as i64 * img.w as i64 + o.w as i64 - 1) / o.w as i64).clamp(sx0 as i64 + 1, img.w as i64) as i32;
+                        (sx0, sx1)
+                    })
+                    .collect();
+                for py in d.y..d.bottom() {
+                    let dy = py - o.y;
+                    let sy0 = (dy as i64 * img.h as i64 / o.h as i64) as i32;
+                    let sy1 = (((dy + 1) as i64 * img.h as i64 + o.h as i64 - 1) / o.h as i64).clamp(sy0 as i64 + 1, img.h as i64) as i32;
+                    for (i, &(sx0, sx1)) in xs.iter().enumerate() {
+                        let px = d.x + i as i32;
                         let mut s = [0u32; 4];
                         let mut n = 0u32;
                         for sy in sy0..sy1 {
@@ -1021,19 +1027,28 @@ impl<'a> Canvas<'a> {
                         let p = if k >= 1.0 { p } else { scale_premul(p, k) };
                         self.put_phys(px, py, p);
                     }
-                } else {
+                }
+            } else {
+                let xs: Vec<(usize, usize, u32)> = (d.x..d.right())
+                    .map(|px| {
+                        let dx = px - o.x;
+                        let fx = ((dx as f32 + 0.5) * img.w as f32 / o.w as f32 - 0.5).clamp(0.0, (img.w - 1) as f32);
+                        let xa = fx as usize;
+                        let xb = (xa + 1).min(img.w as usize - 1);
+                        let tx = ((fx - xa as f32) * 256.0).round() as u32;
+                        (xa, xb, tx)
+                    })
+                    .collect();
+                for py in d.y..d.bottom() {
+                    let dy = py - o.y;
                     let fy = ((dy as f32 + 0.5) * img.h as f32 / o.h as f32 - 0.5).clamp(0.0, (img.h - 1) as f32);
                     let ya = fy as usize;
                     let yb = (ya + 1).min(img.h as usize - 1);
                     let ty = ((fy - ya as f32) * 256.0).round() as u32;
                     let ra = &img.px[ya * iw..ya * iw + iw];
                     let rb = &img.px[yb * iw..yb * iw + iw];
-                    for px in d.x..d.right() {
-                        let dx = px - o.x;
-                        let fx = ((dx as f32 + 0.5) * img.w as f32 / o.w as f32 - 0.5).clamp(0.0, (img.w - 1) as f32);
-                        let xa = fx as usize;
-                        let xb = (xa + 1).min(img.w as usize - 1);
-                        let tx = ((fx - xa as f32) * 256.0).round() as u32;
+                    for (i, &(xa, xb, tx)) in xs.iter().enumerate() {
+                        let px = d.x + i as i32;
                         let p = bilerp_premul(ra[xa], ra[xb], rb[xa], rb[xb], tx, ty);
                         if p >> 24 == 0 {
                             continue;
@@ -1045,12 +1060,15 @@ impl<'a> Canvas<'a> {
             }
             return;
         }
+        let xs: Vec<usize> = (d.x..d.right())
+            .map(|px| (((px - o.x) as i64 * img.w as i64 / o.w as i64) as i32).clamp(0, img.w - 1) as usize)
+            .collect();
         for py in d.y..d.bottom() {
             let sy = (((py - o.y) as i64 * img.h as i64 / o.h as i64) as i32).clamp(0, img.h - 1);
             let row = (sy * img.w) as usize;
-            for px in d.x..d.right() {
-                let sx = (((px - o.x) as i64 * img.w as i64 / o.w as i64) as i32).clamp(0, img.w - 1);
-                let p = img.px[row + sx as usize];
+            for (i, &sx) in xs.iter().enumerate() {
+                let px = d.x + i as i32;
+                let p = img.px[row + sx];
                 if p >> 24 == 0 {
                     continue;
                 }
@@ -1709,5 +1727,63 @@ mod tests {
         let p = cv.buf[0];
         let r = (p >> 16) & 255;
         assert!(r > 90 && r < 165, "expected averaged gray, got {r}");
+    }
+
+    #[test]
+    fn image_scaled_clipped_bilinear_area_and_nearest() {
+        // 4x1 horizontal gradient: black, red, green, white
+        let grad = Img { w: 4, h: 1, px: vec![0xff000000, 0xffff0000, 0xff00ff00, 0xffffffff] };
+
+        // smooth bilinear upscale with clip starting inside destination rect (d.x > o.x)
+        let mut full_b = vec![0u32; 8 * 2];
+        let mut cv_full = Canvas::new(&mut full_b, 8, 2);
+        cv_full.style = Style::PLAIN;
+        cv_full.image_scaled(&grad, R::new(0, 0, 8, 2), 1.0);
+
+        let mut clip_b = vec![0u32; 8 * 2];
+        let mut cv_clip = Canvas::new(&mut clip_b, 8, 2);
+        cv_clip.style = Style::PLAIN;
+        cv_clip.push_clip(R::new(3, 0, 4, 2));
+        cv_clip.image_scaled(&grad, R::new(0, 0, 8, 2), 1.0);
+        cv_clip.pop_clip();
+        for y in 0..2 {
+            for x in 3..7 {
+                assert_eq!(clip_b[y * 8 + x], full_b[y * 8 + x], "bilinear mismatch at ({x}, {y})");
+            }
+            assert_eq!(clip_b[y * 8 + 2], 0);
+            assert_eq!(clip_b[y * 8 + 7], 0);
+        }
+
+        // smooth area downscale with clip (12x1 -> 4x1)
+        let src12 = Img { w: 12, h: 1, px: (0..12).map(|i| if i < 6 { 0xff000000 } else { 0xffffffff }).collect() };
+        let mut full_d = vec![0u32; 4];
+        let mut cv_fd = Canvas::new(&mut full_d, 4, 1);
+        cv_fd.style = Style::PLAIN;
+        cv_fd.image_scaled(&src12, R::new(0, 0, 4, 1), 1.0);
+        let mut clip_d = vec![0u32; 4];
+        let mut cv_cd = Canvas::new(&mut clip_d, 4, 1);
+        cv_cd.style = Style::PLAIN;
+        cv_cd.push_clip(R::new(1, 0, 2, 1));
+        cv_cd.image_scaled(&src12, R::new(0, 0, 4, 1), 1.0);
+        cv_cd.pop_clip();
+        assert_eq!(clip_d[0], 0);
+        assert_eq!(clip_d[1], full_d[1]);
+        assert_eq!(clip_d[2], full_d[2]);
+        assert_eq!(clip_d[3], 0);
+
+        // nearest-neighbor upscale with clip
+        let mut full_n = vec![0u32; 8];
+        let mut cv_fn = Canvas::new(&mut full_n, 8, 1);
+        cv_fn.style = Style::PIXEL;
+        cv_fn.image_scaled(&grad, R::new(0, 0, 8, 1), 1.0);
+        let mut clip_n = vec![0u32; 8];
+        let mut cv_cn = Canvas::new(&mut clip_n, 8, 1);
+        cv_cn.style = Style::PIXEL;
+        cv_cn.push_clip(R::new(2, 0, 4, 1));
+        cv_cn.image_scaled(&grad, R::new(0, 0, 8, 1), 1.0);
+        cv_cn.pop_clip();
+        assert_eq!(&clip_n[2..6], &full_n[2..6]);
+        assert_eq!(clip_n[1], 0);
+        assert_eq!(clip_n[6], 0);
     }
 }

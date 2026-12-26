@@ -30,6 +30,24 @@ impl Series {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Want {
+    pub cpu: bool,
+    pub mem: bool,
+    pub temp: bool,
+    pub gpu: bool,
+    pub net_rate: bool,
+    pub net_link: bool,
+    pub disk: bool,
+    pub ip: bool,
+}
+
+impl Want {
+    pub const fn all() -> Self {
+        Self { cpu: true, mem: true, temp: true, gpu: true, net_rate: true, net_link: true, disk: true, ip: true }
+    }
+}
+
 #[derive(Default)]
 pub struct Sys {
     pub cpu: f32,
@@ -64,6 +82,8 @@ pub struct Sys {
     prev_net: Option<(u64, u64, std::time::Instant)>,
     temp_path: Option<String>,
     tick: u64,
+    last_disk_tick: Option<u64>,
+    last_ip_tick: Option<u64>,
     pub want_gpu: bool,
     gpu_rx: Option<std::sync::mpsc::Receiver<(f32, f32)>>,
     /// AMD (amdgpu): температура и загрузка из /sys, без процессов
@@ -232,7 +252,7 @@ impl Sys {
         Some((idle, f.iter().sum()))
     }
 
-    fn read_net(&mut self) -> Option<(u64, u64)> {
+    fn read_net(&mut self, want_rate: bool) -> (Option<(u64, u64)>, bool) {
         let route = fs::read_to_string("/proc/net/route").unwrap_or_default();
         // интерфейс маршрута по умолчанию
         let iface = route
@@ -242,15 +262,26 @@ impl Sys {
             .and_then(|l| l.split_whitespace().next())
             .map(String::from);
         self.online = iface.is_some();
-        if iface.as_deref().unwrap_or("") != self.iface {
+        let new_iface = iface.as_deref().unwrap_or("");
+        let iface_changed = new_iface != self.iface;
+        if iface_changed {
             self.wifi = iface.as_ref().is_some_and(|i| std::path::Path::new("/sys/class/net").join(i).join("wireless").exists());
             // при смене активного интерфейса сбрасываем предыдущие счётчики, чтобы не было ложного пика ГБ/с
             self.prev_net = None;
+            self.iface = new_iface.to_string();
         }
-        let t = fs::read_to_string("/proc/net/dev").ok()?;
+        if !want_rate {
+            self.prev_net = None;
+            return (None, iface_changed);
+        }
+        let Ok(t) = fs::read_to_string("/proc/net/dev") else {
+            return (None, iface_changed);
+        };
         let (mut rx, mut tx) = (0u64, 0u64);
         for l in t.lines().skip(2) {
-            let (name, rest) = l.split_once(':')?;
+            let Some((name, rest)) = l.split_once(':') else {
+                return (None, iface_changed);
+            };
             let name = name.trim();
             let use_it = match &iface {
                 Some(i) => name == i,
@@ -263,49 +294,76 @@ impl Sys {
             rx += f.first().copied().unwrap_or(0);
             tx += f.get(8).copied().unwrap_or(0);
         }
-        self.iface = iface.unwrap_or_default();
-        Some((rx, tx))
+        (Some((rx, tx)), iface_changed)
     }
 
     pub fn sample(&mut self) {
+        self.sample_with(Want::all(), false);
+    }
+
+    pub fn sample_with(&mut self, want: Want, force_slow: bool) {
         self.tick += 1;
         self.at = Some(std::time::Instant::now());
-        if let Some((idle, total)) = Self::read_cpu() {
-            if let Some((pi, pt)) = self.prev_cpu {
-                let dt = total.saturating_sub(pt) as f32;
-                if dt > 0.0 {
-                    self.cpu = (1.0 - idle.saturating_sub(pi) as f32 / dt).clamp(0.0, 1.0);
+        self.want_gpu = want.gpu;
+        if want.cpu {
+            if let Some((idle, total)) = Self::read_cpu() {
+                if let Some((pi, pt)) = self.prev_cpu {
+                    let dt = total.saturating_sub(pt) as f32;
+                    if dt > 0.0 {
+                        self.cpu = (1.0 - idle.saturating_sub(pi) as f32 / dt).clamp(0.0, 1.0);
+                    }
+                }
+                self.prev_cpu = Some((idle, total));
+            }
+            self.h_cpu.push(self.cpu);
+        } else {
+            // сброс предыдущего замера: при повторном включении не будет всплеска за всё время простоя
+            self.prev_cpu = None;
+        }
+        if want.mem {
+            if let Ok(t) = fs::read_to_string("/proc/meminfo") {
+                let get = |k: &str| kv_num(&t, k).unwrap_or(0.0);
+                let total = get("MemTotal:");
+                let avail = get("MemAvailable:");
+                if total > 0.0 {
+                    self.mem = (1.0 - avail / total) as f32;
+                    self.mem_used = (total - avail) / 1048576.0;
+                    self.mem_total = total / 1048576.0;
+                }
+                let st = get("SwapTotal:");
+                if st > 0.0 {
+                    self.swap = (1.0 - get("SwapFree:") / st) as f32;
                 }
             }
-            self.prev_cpu = Some((idle, total));
+            self.h_mem.push(self.mem);
         }
-        if let Ok(t) = fs::read_to_string("/proc/meminfo") {
-            let get = |k: &str| kv_num(&t, k).unwrap_or(0.0);
-            let total = get("MemTotal:");
-            let avail = get("MemAvailable:");
-            if total > 0.0 {
-                self.mem = (1.0 - avail / total) as f32;
-                self.mem_used = (total - avail) / 1048576.0;
-                self.mem_total = total / 1048576.0;
+        if want.temp {
+            if let Some(p) = &self.temp_path {
+                if let Ok(v) = fs::read_to_string(p) {
+                    self.temp = v.trim().parse::<f32>().unwrap_or(0.0) / 1000.0;
+                }
             }
-            let st = get("SwapTotal:");
-            if st > 0.0 {
-                self.swap = (1.0 - get("SwapFree:") / st) as f32;
-            }
+            self.h_temp.push(self.temp);
         }
-        if let Some(p) = &self.temp_path {
-            if let Ok(v) = fs::read_to_string(p) {
-                self.temp = v.trim().parse::<f32>().unwrap_or(0.0) / 1000.0;
+        let mut iface_changed = false;
+        if want.net_rate || want.net_link || want.ip {
+            let (bytes, ic) = self.read_net(want.net_rate);
+            iface_changed = ic;
+            if want.net_rate {
+                if let Some((rx, tx)) = bytes {
+                    let now = std::time::Instant::now();
+                    if let Some((prx, ptx, pt)) = self.prev_net {
+                        let dt = now.duration_since(pt).as_secs_f64().max(0.1);
+                        self.rx = rx.saturating_sub(prx) as f64 / dt;
+                        self.tx = tx.saturating_sub(ptx) as f64 / dt;
+                    }
+                    self.prev_net = Some((rx, tx, now));
+                }
+                self.h_rx.push(self.rx as f32);
+                self.h_tx.push(self.tx as f32);
             }
-        }
-        if let Some((rx, tx)) = self.read_net() {
-            let now = std::time::Instant::now();
-            if let Some((prx, ptx, pt)) = self.prev_net {
-                let dt = now.duration_since(pt).as_secs_f64().max(0.1);
-                self.rx = rx.saturating_sub(prx) as f64 / dt;
-                self.tx = tx.saturating_sub(ptx) as f64 / dt;
-            }
-            self.prev_net = Some((rx, tx, now));
+        } else {
+            self.prev_net = None;
         }
         // видеокарта: nvidia-smi — процесс, поэтому раз в 3 с и только если нужно
         if let Some(rx) = &self.gpu_rx {
@@ -377,21 +435,20 @@ impl Sys {
         if self.tick.is_multiple_of(5) {
             self.bat = read_bat();
         }
-        if self.tick % 30 == 1 {
+        if want.disk && (force_slow || self.last_disk_tick.is_none_or(|t| self.tick.saturating_sub(t) >= 30)) {
             if let Ok(st) = nix_statvfs("/") {
                 self.disk = st;
             }
-            self.ip = local_ip(&self.iface);
+            self.last_disk_tick = Some(self.tick);
         }
-        self.h_cpu.push(self.cpu);
-        self.h_mem.push(self.mem);
-        self.h_temp.push(self.temp);
-        self.h_gpu.push(self.gpu_temp);
+        if want.ip && (force_slow || iface_changed || self.last_ip_tick.is_none_or(|t| self.tick.saturating_sub(t) >= 30)) {
+            self.ip = local_ip(&self.iface);
+            self.last_ip_tick = Some(self.tick);
+        }
         if self.want_gpu {
+            self.h_gpu.push(self.gpu_temp);
             self.h_gpu_load.push(self.gpu_load);
         }
-        self.h_rx.push(self.rx as f32);
-        self.h_tx.push(self.tx as f32);
     }
 
     pub fn series(&self, src: &str) -> (&Series, f32) {
@@ -439,4 +496,42 @@ pub fn rate(b: f64) -> String {
 pub fn self_mem_mb() -> f32 {
     let get = |f: &str, k: &str| fs::read_to_string(f).ok().and_then(|t| kv_num(&t, k));
     get("/proc/self/smaps_rollup", "Pss:").or_else(|| get("/proc/self/status", "VmRSS:")).map(|kb| kb as f32 / 1024.0).unwrap_or(0.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sample_with_empty_want_skips_sensors_and_clears_deltas() {
+        let mut s = Sys {
+            prev_cpu: Some((10, 20)),
+            prev_net: Some((100, 200, std::time::Instant::now())),
+            ..Default::default()
+        };
+        s.sample_with(Want::default(), false);
+        assert!(s.prev_cpu.is_none());
+        assert!(s.prev_net.is_none());
+        assert!(s.h_cpu.v.is_empty());
+        assert!(s.h_mem.v.is_empty());
+        assert!(s.h_temp.v.is_empty());
+        assert!(s.h_rx.v.is_empty());
+        assert!(s.h_tx.v.is_empty());
+        assert!(s.h_gpu.v.is_empty());
+        assert!(s.h_gpu_load.v.is_empty());
+    }
+
+    #[test]
+    fn sample_with_selective_want_updates_only_requested_series() {
+        let mut s = Sys::default();
+        s.sample_with(Want { cpu: true, mem: true, ..Default::default() }, false);
+        assert_eq!(s.h_cpu.v.len(), 1);
+        assert_eq!(s.h_mem.v.len(), 1);
+        assert!(s.prev_cpu.is_some());
+        assert!(s.h_temp.v.is_empty());
+        assert!(s.h_rx.v.is_empty());
+        assert!(s.h_tx.v.is_empty());
+        assert!(s.h_gpu.v.is_empty());
+        assert!(s.h_gpu_load.v.is_empty());
+    }
 }

@@ -190,7 +190,11 @@ impl App {
         // модули бара рисуют, открыта ли их всплывашка (стрелка трея, календарь)
         self.dirty(&SKind::Bar);
         match kind {
-            "net" => net::refresh_wifi(self.tx.clone()),
+            "sys" => self.st.sys.sample_with(self.sys_want(false), true),
+            "net" => {
+                self.st.sys.sample_with(self.sys_want(false), true);
+                net::refresh_wifi(self.tx.clone());
+            }
             "bt" => net::refresh_bt(self.tx.clone()),
             "profile" => crate::profile::refresh(None, self.tx.clone()),
             "cal" => self.st.cal_month = 0,

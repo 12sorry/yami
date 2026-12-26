@@ -74,8 +74,9 @@ impl App {
             // 3 с под игрой — лишняя работа драйвера (рывки кадров)
             let fo = self.focus_out();
             let hidden = self.st.game.fullscreen && self.output_names().iter().all(|n| *n == fo || !self.bar_on(n));
-            self.st.sys.want_gpu = self.st.sys.has_gpu && self.uses("gpu") && !hidden;
-            self.st.sys.sample();
+            let prev_bar = (self.st.sys.bat, self.st.sys.online, self.st.sys.wifi, self.st.sys.disk);
+            let want = self.sys_want(hidden);
+            self.st.sys.sample_with(want, false);
             self.weather_tick();
             self.wall_park();
             self.bat_check();
@@ -92,17 +93,28 @@ impl App {
                 self.dirty(&SKind::Popup);
             }
             let lt = local_now();
-            let sec_needed = self.st.set.clock_seconds || self.st.set.widgets.iter().any(|w| w.on && (w.kind == "clock" || w.kind == "graph" || w.kind == "net"));
-            if sec_needed || lt.min != self.last_min {
+            let min_changed = lt.min != self.last_min;
+            if min_changed {
                 self.last_min = lt.min;
-                self.dirty_where(|k| matches!(k, SKind::Bar | SKind::Widget(_) | SKind::Popup));
+            }
+            let bar_live = !hidden && ((self.st.set.clock_seconds && self.st.set.on_bar("clock")) || ["cpu", "ram", "temp", "gpu", "netspeed"].iter().any(|m| self.st.set.on_bar(m)));
+            let bar_slow_changed = !hidden && ((self.st.set.on_bar("bat") && self.st.sys.bat != prev_bar.0) || (self.st.set.on_bar("net") && (self.st.sys.online != prev_bar.1 || self.st.sys.wifi != prev_bar.2)) || (self.st.set.on_bar("disk") && self.st.sys.disk != prev_bar.3));
+            if min_changed || bar_live || bar_slow_changed {
+                self.dirty(&SKind::Bar);
+            }
+            let widget_live = self.st.set.widgets.iter().any(|w| w.on && (w.kind == "clock" || w.kind == "graph" || w.kind == "net"));
+            if min_changed || widget_live {
+                self.dirty_where(|k| matches!(k, SKind::Widget(_)));
+            }
+            if min_changed || self.st.popup_is("sys") || self.st.popup_is("net") || (self.st.popup_is("profile") && self.st.sys.bat != prev_bar.0) {
+                self.dirty(&SKind::Popup);
+            }
+            if min_changed || self.st.set.clock_seconds {
                 for l in self.lock_surfs.iter_mut() {
                     if self.outputs.outputs().any(|o| o == l.wl) {
                         l.dirty = true;
                     }
                 }
-            } else {
-                self.dirty(&SKind::Bar);
             }
             self.check_settings_file();
             self.need_tick();
@@ -151,9 +163,26 @@ impl App {
         }
     }
 
-    pub(crate) fn uses(&self, src: &str) -> bool {
+    pub(crate) fn sys_want(&self, hidden: bool) -> crate::sys::Want {
         let s = &self.st.set;
-        s.widgets.iter().any(|w| w.on && w.kind == "graph" && w.source == src) || (src == "gpu" && (self.st.popup_is("sys") || s.on_bar("gpu")))
+        let bar = |m: &str| !hidden && s.on_bar(m);
+        let graph = |src: &str| s.widgets.iter().any(|w| w.on && w.kind == "graph" && w.source == src);
+        let graph_cpu = s.widgets.iter().any(|w| w.on && w.kind == "graph" && !matches!(w.source.as_str(), "ram" | "temp" | "gpu" | "gpu_load" | "rx" | "tx"));
+        let net_w = s.widgets.iter().any(|w| w.on && w.kind == "net");
+        let sys_pop = self.st.popup_is("sys");
+        let net_pop = self.st.popup_is("net");
+        let net_tab = self.st.modal == Some(Modal::Settings) && self.st.settings.tab == "net";
+        let wid_tab = self.st.modal == Some(Modal::Settings) && self.st.settings.tab == "widgets";
+        crate::sys::Want {
+            cpu: bar("cpu") || graph_cpu || sys_pop || wid_tab,
+            mem: bar("ram") || graph("ram") || sys_pop || wid_tab,
+            temp: bar("temp") || graph("temp") || sys_pop || wid_tab,
+            gpu: self.st.sys.has_gpu && !hidden && (bar("gpu") || graph("gpu") || graph("gpu_load") || sys_pop || wid_tab),
+            net_rate: bar("netspeed") || net_w || graph("rx") || graph("tx") || sys_pop || net_pop || wid_tab,
+            net_link: bar("net") || net_pop || net_tab,
+            disk: bar("disk") || sys_pop,
+            ip: sys_pop || net_pop || net_tab,
+        }
     }
 
     // ── простой: замок и гашение экрана ─────────────────────────────────────
