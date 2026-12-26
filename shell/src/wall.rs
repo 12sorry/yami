@@ -206,8 +206,8 @@ fn dim(i: &mut RgbaImage, bg: C, k: f32) {
     let (r, g, b) = bg.rgbf();
     let to = [r * 255.0, g * 255.0, b * 255.0];
     for p in i.pixels_mut() {
-        for c in 0..3 {
-            p.0[c] = (p.0[c] as f32 + (to[c] - p.0[c] as f32) * k).round() as u8;
+        for (px, &t) in p.0.iter_mut().zip(&to) {
+            *px = (*px as f32 + (t - *px as f32) * k).round() as u8;
         }
     }
 }
@@ -457,7 +457,7 @@ impl App {
             self.wall_kanji = self.st.set.wall_kanji;
             self.dirty(&SKind::Wall);
         }
-        let (w, h) = self.output_size(&self.focus_out());
+        let (w, h) = self.output_phys_size(&self.focus_out());
         let job = Job::new(&self.st.set, &self.st.t, w, h, source(&self.st));
         let key = job.key();
         // и обои экрана входа: сменили их вид — пересчитать, даже если стол прежний

@@ -95,8 +95,9 @@ pub struct Fonts {
     // индексы в srcs: порядок поиска глифа для каждого вида
     chain_px: Vec<usize>,
     chain_jp: Vec<usize>,
-    cache: HashMap<(Face, char), Option<Glyph>>,
-    adv_cache: HashMap<(Face, char), i32>,
+    scale_120: u16,
+    cache: HashMap<(Face, u16, char), Option<Glyph>>,
+    adv_cache: HashMap<(Face, u16, char), i32>,
     pub ellipsis: &'static str,
 }
 
@@ -240,6 +241,7 @@ impl Fonts {
             srcs,
             chain_px,
             chain_jp,
+            scale_120: 120,
             cache: HashMap::new(),
             adv_cache: HashMap::new(),
             ellipsis: "…",
@@ -265,7 +267,19 @@ impl Fonts {
         }
         let chain_px: Vec<usize> = (0..srcs.len()).collect();
         let chain_jp: Vec<usize> = chain_px.iter().rev().copied().collect();
-        Fonts { srcs, chain_px, chain_jp, cache: HashMap::new(), adv_cache: HashMap::new(), ellipsis }
+        Fonts { srcs, chain_px, chain_jp, scale_120: 120, cache: HashMap::new(), adv_cache: HashMap::new(), ellipsis }
+    }
+
+    pub fn set_scale(&mut self, scale_120: u16) {
+        self.scale_120 = scale_120.clamp(12, 1200);
+    }
+
+    pub fn scale_120(&self) -> u16 {
+        self.scale_120
+    }
+
+    fn scale_f(scale_120: u16) -> f32 {
+        scale_120.clamp(12, 1200) as f32 / 120.0
     }
 
     fn chain(&self, k: Kind) -> &[usize] {
@@ -289,21 +303,42 @@ impl Fonts {
         self.chain(face.kind).first().map(|&i| &self.srcs[i])
     }
 
-    pub fn ascent(&self, face: Face) -> i32 {
+    pub fn ascent_phys(&self, face: Face, scale_120: u16) -> i32 {
+        let sf = Self::scale_f(scale_120);
+        let fallback = (face.px as f32 * sf).round().max(1.0) as i32;
         match self.primary(face) {
-            Some(src) if src.ft.is_some() => src.ft.and_then(|f| f.metrics(self.em(face) * src.k)).map_or(face.px as i32, |m| m.0),
-            Some(src) => src.font.as_ref().map_or(face.px as i32, |f| f.as_scaled(Self::scale(f, self.em(face) * src.k)).ascent().round() as i32),
-            None => face.px as i32,
+            Some(src) if src.ft.is_some() => src.ft.and_then(|f| f.metrics(self.em(face) * src.k * sf)).map_or(fallback, |m| m.0),
+            Some(src) => src.font.as_ref().map_or(fallback, |f| f.as_scaled(Self::scale(f, self.em(face) * src.k * sf)).ascent().round() as i32),
+            None => fallback,
         }
     }
-    pub fn line(&self, face: Face) -> i32 {
+
+    pub fn line_phys(&self, face: Face, scale_120: u16) -> i32 {
+        let sf = Self::scale_f(scale_120);
+        let fallback = ((face.px as f32 + 4.0) * sf).round().max(1.0) as i32;
         match self.primary(face) {
-            Some(src) if src.ft.is_some() => src.ft.and_then(|f| f.metrics(self.em(face) * src.k)).map_or(face.px as i32 + 4, |m| m.0 + m.1),
-            Some(src) => src.font.as_ref().map_or(face.px as i32 + 4, |f| {
-                let s = f.as_scaled(Self::scale(f, self.em(face) * src.k));
+            Some(src) if src.ft.is_some() => src.ft.and_then(|f| f.metrics(self.em(face) * src.k * sf)).map_or(fallback, |m| m.0 + m.1),
+            Some(src) => src.font.as_ref().map_or(fallback, |f| {
+                let s = f.as_scaled(Self::scale(f, self.em(face) * src.k * sf));
                 (s.ascent() - s.descent()).round() as i32
             }),
-            None => face.px as i32 + 4,
+            None => fallback,
+        }
+    }
+
+    pub fn ascent(&self, face: Face) -> i32 {
+        if self.scale_120 == 120 {
+            self.ascent_phys(face, 120)
+        } else {
+            (self.ascent_phys(face, self.scale_120) as f32 / Self::scale_f(self.scale_120)).round() as i32
+        }
+    }
+
+    pub fn line(&self, face: Face) -> i32 {
+        if self.scale_120 == 120 {
+            self.line_phys(face, 120)
+        } else {
+            (self.line_phys(face, self.scale_120) as f32 / Self::scale_f(self.scale_120)).round() as i32
         }
     }
 
@@ -321,44 +356,65 @@ impl Fonts {
         None
     }
 
-    pub fn advance(&mut self, face: Face, ch: char) -> i32 {
-        if let Some(a) = self.adv_cache.get(&(face, ch)) {
+    pub fn advance_phys(&mut self, face: Face, scale_120: u16, ch: char) -> i32 {
+        let scale_120 = scale_120.clamp(12, 1200);
+        if let Some(a) = self.adv_cache.get(&(face, scale_120, ch)) {
             return *a;
         }
+        let sf = Self::scale_f(scale_120);
+        let fallback = if scale_120 == 120 {
+            (face.px / 2) as i32
+        } else {
+            ((face.px as f32 / 2.0) * sf).round().max(1.0) as i32
+        };
         let a = match self.pick(face, ch) {
             Some((i, g)) => {
                 let src = &self.srcs[i];
-                if let Some(a) = src.ft.and_then(|f| f.advance(self.em(face) * src.k, ch)) {
+                let em = self.em(face) * src.k * sf;
+                if let Some(a) = src.ft.and_then(|f| f.advance(em, ch)) {
                     a
                 } else if let Some(f) = src.font.as_ref() {
-                    f.as_scaled(Self::scale(f, self.em(face) * src.k)).h_advance(g).round() as i32
+                    f.as_scaled(Self::scale(f, em)).h_advance(g).round() as i32
                 } else {
-                    (face.px / 2) as i32
+                    fallback
                 }
             }
-            None => (face.px / 2) as i32,
+            None => fallback,
         };
         if self.adv_cache.len() > 6000 {
-            self.adv_cache.retain(|k, _| (k.1 as u32) < 0x500);
+            self.adv_cache.retain(|k, _| (k.2 as u32) < 0x500);
         }
-        self.adv_cache.insert((face, ch), a);
+        self.adv_cache.insert((face, scale_120, ch), a);
         a
     }
 
-    pub fn glyph(&mut self, face: Face, ch: char) -> Option<&Glyph> {
-        if !self.cache.contains_key(&(face, ch)) {
-            let g = self.raster(face, ch);
-            self.cache.insert((face, ch), g);
-            if self.cache.len() > 6000 {
-                // редкие знаки не копим бесконечно
-                self.cache.retain(|k, _| (k.1 as u32) < 0x500);
-            }
+    pub fn advance(&mut self, face: Face, ch: char) -> i32 {
+        if self.scale_120 == 120 {
+            self.advance_phys(face, 120, ch)
+        } else {
+            (self.advance_phys(face, self.scale_120, ch) as f32 / Self::scale_f(self.scale_120)).round() as i32
         }
-        self.cache.get(&(face, ch)).and_then(|g| g.as_ref())
     }
 
-    fn raster(&mut self, face: Face, ch: char) -> Option<Glyph> {
-        let adv = self.advance(face, ch);
+    pub fn glyph_scaled(&mut self, face: Face, scale_120: u16, ch: char) -> Option<&Glyph> {
+        let scale_120 = scale_120.clamp(12, 1200);
+        if !self.cache.contains_key(&(face, scale_120, ch)) {
+            let g = self.raster_scaled(face, scale_120, ch);
+            self.cache.insert((face, scale_120, ch), g);
+            if self.cache.len() > 6000 {
+                // редкие знаки не копим бесконечно
+                self.cache.retain(|k, _| (k.2 as u32) < 0x500);
+            }
+        }
+        self.cache.get(&(face, scale_120, ch)).and_then(|g| g.as_ref())
+    }
+
+    pub fn glyph(&mut self, face: Face, ch: char) -> Option<&Glyph> {
+        self.glyph_scaled(face, self.scale_120, ch)
+    }
+
+    fn raster_scaled(&mut self, face: Face, scale_120: u16, ch: char) -> Option<Glyph> {
+        let adv = self.advance_phys(face, scale_120, ch);
         let (i, gid) = match self.pick(face, ch) {
             Some(x) => x,
             None => {
@@ -366,14 +422,16 @@ impl Fonts {
                 return Some(Glyph { w: 0, h: 0, left: 0, top: 0, adv, cov: vec![] });
             }
         };
+        let sf = Self::scale_f(scale_120);
         let src = &self.srcs[i];
-        if let Some(g) = src.ft.and_then(|f| f.glyph(self.em(face) * src.k, ch)) {
+        let em = self.em(face) * src.k * sf;
+        if let Some(g) = src.ft.and_then(|f| f.glyph(em, ch)) {
             return Some(Glyph { adv, ..g });
         }
         let Some(font) = src.font.as_ref() else {
             return Some(Glyph { w: 0, h: 0, left: 0, top: 0, adv, cov: vec![] });
         };
-        let scale = Self::scale(font, self.em(face) * src.k);
+        let scale = Self::scale(font, em);
         let glyph = gid.with_scale_and_position(scale, ab_glyph::point(0.0, 0.0));
         let Some(og) = font.outline_glyph(glyph) else {
             return Some(Glyph { w: 0, h: 0, left: 0, top: 0, adv, cov: vec![] });
@@ -399,22 +457,40 @@ impl Fonts {
         Some(Glyph { w, h, left: b.min.x.round() as i32, top: b.min.y.round() as i32, adv, cov })
     }
 
+    pub fn width_phys(&mut self, face: Face, scale_120: u16, s: &str) -> i32 {
+        s.chars().filter(|c| *c != '\n').map(|c| self.advance_phys(face, scale_120, c)).sum()
+    }
+
     pub fn width(&mut self, face: Face, s: &str) -> i32 {
-        s.chars().filter(|c| *c != '\n').map(|c| self.advance(face, c)).sum()
+        if self.scale_120 == 120 {
+            self.width_phys(face, 120, s)
+        } else {
+            (self.width_phys(face, self.scale_120, s) as f32 / Self::scale_f(self.scale_120)).ceil() as i32
+        }
+    }
+
+    fn max_phys(&self, max: i32) -> i32 {
+        if self.scale_120 == 120 {
+            max
+        } else {
+            (max as f32 * Self::scale_f(self.scale_120)).floor() as i32
+        }
     }
 
     /// строка, урезанная до max px с многоточием; влезает — как есть
     pub fn elide(&mut self, face: Face, s: &str, max: i32) -> String {
-        if self.width(face, s) <= max {
+        let s120 = self.scale_120;
+        let max_p = self.max_phys(max);
+        if self.width_phys(face, s120, s) <= max_p {
             return s.to_string();
         }
         let e = self.ellipsis;
-        let ew = self.width(face, e);
+        let ew = self.width_phys(face, s120, e);
         let mut w = 0;
         let mut out = String::new();
         for ch in s.chars() {
-            let a = self.advance(face, ch);
-            if w + a + ew > max {
+            let a = self.advance_phys(face, s120, ch);
+            if w + a + ew > max_p {
                 break;
             }
             w += a;
@@ -425,25 +501,27 @@ impl Fonts {
     }
 
     pub fn wrap(&mut self, face: Face, s: &str, max: i32, max_lines: usize) -> Vec<String> {
+        let s120 = self.scale_120;
+        let max_p = self.max_phys(max);
         let mut lines: Vec<String> = vec![];
-        let space = self.advance(face, ' ');
+        let space = self.advance_phys(face, s120, ' ');
         'outer: for para in s.split('\n') {
             let mut cur = String::new();
             let mut cw = 0;
             for word in para.split(' ') {
-                let ww = self.width(face, word);
-                if cw > 0 && cw + space + ww > max {
+                let ww = self.width_phys(face, s120, word);
+                if cw > 0 && cw + space + ww > max_p {
                     lines.push(std::mem::take(&mut cur));
                     cw = 0;
                     if lines.len() >= max_lines {
                         break 'outer;
                     }
                 }
-                if ww > max {
+                if ww > max_p {
                     // длинное слово режем по буквам
                     for ch in word.chars() {
-                        let a = self.advance(face, ch);
-                        if cw + a > max && cw > 0 {
+                        let a = self.advance_phys(face, s120, ch);
+                        if cw + a > max_p && cw > 0 {
                             lines.push(std::mem::take(&mut cur));
                             cw = 0;
                             if lines.len() >= max_lines {
@@ -481,5 +559,40 @@ impl Fonts {
 
     pub fn wrap_height(&mut self, face: Face, s: &str, max: i32, max_lines: usize) -> i32 {
         self.wrap(face, s, max, max_lines).len() as i32 * (self.line(face) + 2)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scaled_glyphs_width_and_elide() {
+        let mut f = Fonts::new();
+        f.set_scale(120);
+        let h1 = f.glyph_scaled(PX, 120, 'A').map(|g| g.h).unwrap_or(0);
+        let w1 = f.width_phys(PX, 120, "Hello World");
+        let l1 = f.line(PX);
+
+        let h125 = f.glyph_scaled(PX, 150, 'A').map(|g| g.h).unwrap_or(0);
+        let w125 = f.width_phys(PX, 150, "Hello World");
+        let h2 = f.glyph_scaled(PX, 240, 'A').map(|g| g.h).unwrap_or(0);
+        let w2 = f.width_phys(PX, 240, "Hello World");
+
+        assert!(h1 > 0 && w1 > 0 && l1 > 0);
+        assert!(h125 >= h1 && w125 > w1);
+        assert!(h2 >= h125 && w2 > w125);
+
+        f.set_scale(150);
+        let lw = f.width(PX, "Hello World");
+        assert!((lw as f32 * 1.25).ceil() as i32 >= w125);
+        let max_log = 40;
+        let el = f.elide(PX, "Hello World Testing Elide", max_log);
+        assert!(el.ends_with(f.ellipsis));
+        assert!(f.width_phys(PX, 150, &el) <= (max_log as f32 * 1.25).floor() as i32);
+
+        f.set_scale(240);
+        assert_eq!(f.scale_120(), 240);
+        assert!((f.width(PX, "Hello World") as f32 * 2.0).ceil() as i32 >= w2);
     }
 }

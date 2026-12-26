@@ -122,7 +122,6 @@ pub struct App {
     next_id: u32,
     ptr: Option<(u32, f64, f64)>,
     press: Option<(u32, Act)>,
-    scratch: Vec<u32>,
     pub fonts: Fonts,
     pub icons: Icons,
     pub look: Look,
@@ -214,7 +213,6 @@ pub fn run(look: Look, cfg: crate::cfg::Cfg, lock: Option<std::fs::File>) -> i32
         next_id: 1,
         ptr: None,
         press: None,
-        scratch: vec![],
         fonts,
         icons: Icons::new(&look.icon_theme),
         look,
@@ -402,27 +400,19 @@ impl App {
             out[0] = self.look.theme.bg.alpha(0.45).premul();
         } else {
             let up = (pw, ph) != (w, h);
-            let mut scratch = std::mem::take(&mut self.scratch);
-            scratch.clear();
-            scratch.resize((w * h) as usize, 0);
+            let eff_scale = if up { s.scale } else { 1.0 };
+            let scale_120 = (eff_scale * 120.0).round().clamp(12.0, 1200.0) as u16;
+            self.fonts.set_scale(scale_120);
             let ptr = self.ptr.filter(|p| p.0 == s.id).map(|p| (p.1, p.2));
             let down = self.press.as_ref().is_some_and(|p| p.0 == s.id);
-            {
-                let mut ui: Ui = yami_px::ui::Ui { cv: Canvas::new(&mut scratch, w, h), f: &mut self.fonts, ic: &mut self.icons, t: self.look.theme, zones: vec![], ptr, down, anim: false, blink: true, tr: crate::i18n::tr };
-                if !self.auth.is_empty() {
-                    polkit::draw(&mut ui, &self.auth, w, h - 12);
-                } else if let Some(p) = &self.pick {
-                    screen::draw(&mut ui, p, w, h - 12);
-                }
-                s.zones = std::mem::take(&mut ui.zones);
-                s.anim = ui.anim;
+            let mut ui: Ui = yami_px::ui::Ui { cv: Canvas::scaled(out, w, h, pw, ph, eff_scale), f: &mut self.fonts, ic: &mut self.icons, t: self.look.theme, zones: vec![], ptr, down, anim: false, blink: true, tr: crate::i18n::tr };
+            if !self.auth.is_empty() {
+                polkit::draw(&mut ui, &self.auth, w, h - 12);
+            } else if let Some(p) = &self.pick {
+                screen::draw(&mut ui, p, w, h - 12);
             }
-            if up {
-                yami_px::gfx::upscale(&scratch, w, h, out, pw, ph);
-            } else {
-                out[..scratch.len()].copy_from_slice(&scratch);
-            }
-            self.scratch = scratch;
+            s.zones = std::mem::take(&mut ui.zones);
+            s.anim = ui.anim;
         }
         let surf = s.layer.wl_surface().clone();
         if let Some(vp) = &s.vp {

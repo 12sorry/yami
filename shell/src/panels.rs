@@ -213,8 +213,9 @@ impl App {
 
     pub fn resize_popup(&mut self) {
         let Some(p) = &self.st.popup else { return };
-        let (w, h) = popups::size(p.kind, &self.st);
         let (out, ax, ay) = p.at.clone();
+        self.res.fonts.set_scale(self.output_scale_120(&out));
+        let (w, h) = popups::size(p.kind, &self.st);
         let (x, top) = self.popup_place(&out, (ax, ay), w, h);
         for s in self.surfs.values_mut() {
             if s.kind == SKind::Popup && !s.closing && (s.w != w || s.h != h + 12 || s.margin != (x, top)) {

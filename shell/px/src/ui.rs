@@ -336,8 +336,9 @@ impl<'a, 'b, A: Action> Ui<'a, 'b, A> {
     }
 
     pub fn app_icon(&mut self, name: &str, x: i32, y: i32, size: i32, k: f32) {
-        if let Some(img) = self.ic.app(name, size) {
-            self.cv.image(&img, x, y, k);
+        let psize = self.cv.px(size);
+        if let Some(img) = self.ic.app(name, psize) {
+            self.cv.image_phys(&img, x, y, k);
         }
     }
 

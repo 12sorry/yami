@@ -477,7 +477,7 @@ fn unwrap_val<'a>(mut v: &'a Value<'a>) -> &'a Value<'a> {
 fn pixmap(v: Option<OwnedValue>) -> Option<Img> {
     let v = v?;
     let Value::Array(a) = unwrap_val(&v) else { return None };
-    // берём картинку ближе всего к 16 (но не меньше, если есть); размеры проверяем до аллокации
+    // берём картинку ближе всего к 48 (но не меньше, если есть) для чёткого отображения на HiDPI; размеры проверяем до аллокации
     let mut best: Option<(i32, i32, &zbus::zvariant::Array<'_>)> = None;
     for e in a.inner() {
         let Value::Structure(s) = e else { continue };
@@ -492,7 +492,7 @@ fn pixmap(v: Option<OwnedValue>) -> Option<Img> {
         }
         let better = match &best {
             None => true,
-            Some((bw, _, _)) => (*bw < 16 && *w > *bw) || (*w >= 16 && *w < *bw),
+            Some((bw, _, _)) => (*bw < 48 && *w > *bw) || (*w >= 48 && *w < *bw),
         };
         if better {
             best = Some((*w, *h, d));
@@ -509,7 +509,11 @@ fn pixmap(v: Option<OwnedValue>) -> Option<Img> {
         // ARGB32 в сетевом порядке
         img.put_pixel(i as u32 % w as u32, i as u32 / w as u32, image::Rgba([px[1], px[2], px[3], px[0]]));
     }
-    Some(crate::icons::fit(img, 16))
+    if w.max(h) > 64 {
+        Some(crate::icons::fit(img, 64))
+    } else {
+        Some(crate::icons::from_rgba(&img))
+    }
 }
 
 fn sni_get(c: &Connection, bus: &str, path: &str, prop: &str) -> Option<OwnedValue> {

@@ -1,5 +1,5 @@
-// Рисование поверхностей шелла: каждая грязная поверхность рисуется заново в логическом холсте,
-// при дробном масштабе увеличивается без сглаживания в буфер, размытие и ввод — регионами.
+// Рисование поверхностей шелла: каждая грязная поверхность рисуется напрямую в физический shm-буфер
+// с логической системой координат (HiDPI без мыла от растяжения), размытие и ввод — регионами.
 // Кадр, совпавший с уже отданным, композитору не отдаётся (frame_hash).
 
 use crate::app::*;
@@ -93,25 +93,17 @@ impl App {
             return;
         }
         let (out_ptr, out_len) = (bytes.as_mut_ptr() as *mut u32, bytes.len() / 4);
-        let mut scratch = std::mem::take(&mut self.scratch);
-        let buf: &mut [u32] = if up {
-            let Some(log_len) = (bw as usize).checked_mul(bh as usize) else {
-                self.surfs.insert(id, s);
-                return;
-            };
-            scratch.clear();
-            scratch.resize(log_len, 0);
-            &mut scratch
-        } else {
-            unsafe { std::slice::from_raw_parts_mut(out_ptr, out_len) }
-        };
+        let out = unsafe { std::slice::from_raw_parts_mut(out_ptr, out_len) };
+        let eff_scale = if up { s.scale } else { 1.0 };
+        let scale_120 = (eff_scale * 120.0).round().clamp(12.0, 1200.0) as u16;
+        self.res.fonts.set_scale(scale_120);
         let ptr = self.ptr.filter(|p| p.0 == id).map(|p| (p.1, p.2));
         let down = self.press.as_ref().map(|p| p.sid == id && p.button == 0x110).unwrap_or(false);
         let mut done_closing = false;
         let blur: Vec<R>;
         {
             let mut ui = Ui {
-                cv: Canvas::new(buf, bw, bh),
+                cv: Canvas::scaled(out, bw, bh, pw, ph, eff_scale),
                 f: &mut self.res.fonts,
                 ic: &mut self.res.icons,
                 t: self.st.t,
@@ -204,20 +196,14 @@ impl App {
         }
         // тот же кадр, что уже у композитора (часы без секунд, датчики не сдвинулись): не отдавать —
         // композитору нечего пересобирать. Обои, скриншот и шторка рисуются один раз и так
-        let hash = if s.anim || done_closing || matches!(s.kind, SKind::Wall | SKind::Curtain) { 0 } else { frame_hash(buf, [s.w, s.h, pw, ph]) };
+        let out = unsafe { std::slice::from_raw_parts(out_ptr, out_len) };
+        let hash = if s.anim || done_closing || matches!(s.kind, SKind::Wall | SKind::Curtain) { 0 } else { frame_hash(out, [s.w, s.h, pw, ph]) };
         if hash != 0 && hash == s.drawn && s.input == s.input_set && blur == s.blur_set {
             drop(buffer);
-            self.scratch = if scratch.capacity() > 1 << 20 { Vec::new() } else { scratch };
             self.surfs.insert(id, s);
             return;
         }
         s.drawn = hash;
-        if up {
-            let dst = unsafe { std::slice::from_raw_parts_mut(out_ptr, out_len) };
-            crate::gfx::upscale(&scratch, bw, bh, dst, pw, ph);
-        }
-        // большой холст (обои, скриншот) не держим
-        self.scratch = if scratch.capacity() > 1 << 20 { Vec::new() } else { scratch };
         let surf = s.layer.wl_surface().clone();
         if let Some(vp) = &s.viewport {
             vp.set_destination(s.w.max(1), s.h.max(1));

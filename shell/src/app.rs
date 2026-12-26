@@ -421,8 +421,6 @@ pub struct App {
     pub(crate) ksi_mgr: Option<ksi_mgr::ZwpKeyboardShortcutsInhibitManagerV1>,
     pub(crate) ksi: Option<ksi::ZwpKeyboardShortcutsInhibitorV1>,
     pub(crate) frac_mgr: Option<frac_mgr::WpFractionalScaleManagerV1>,
-    /// логический холст перед увеличением (HiDPI); большой — освобождается сразу
-    pub(crate) scratch: Vec<u32>,
     /// когда отдать ядру код, который больше не исполняется (yami_px::shed_code): через 30 с после
     /// старта и после закрытия настроек или выбора обоев (их код велик, а нужен изредка)
     pub(crate) shed_at: Option<Instant>,
@@ -689,7 +687,6 @@ pub fn run() {
         ksi_mgr,
         ksi: None,
         frac_mgr,
-        scratch: vec![],
         shed_at: Some(Instant::now() + Duration::from_secs(30)),
         sleep_ack: None,
         lock_state: SessionLockState::new(&globals, &qh),
@@ -849,6 +846,29 @@ impl App {
             .find(|i| i.name.as_deref() == Some(name))
             .and_then(|i| i.logical_size)
             .unwrap_or((1920, 1080))
+    }
+    pub fn output_scale(&self, name: &str) -> f64 {
+        self.surfs.values().find(|s| s.output == name && s.scale.is_finite() && s.scale > 0.0).map(|s| s.scale).unwrap_or(1.0)
+    }
+    pub fn output_scale_120(&self, name: &str) -> u16 {
+        (self.output_scale(name) * 120.0).round().clamp(12.0, 1200.0) as u16
+    }
+    pub fn output_phys_size(&self, name: &str) -> (i32, i32) {
+        let scale = self.output_scale(name);
+        let (lw, lh) = self.output_size(name);
+        if scale != 1.0 {
+            return crate::gfx::phys(lw, lh, scale);
+        }
+        if let Some(info) = self.outputs.outputs().filter_map(|o| self.outputs.info(&o)).find(|i| i.name.as_deref() == Some(name)) {
+            if let Some(m) = info.modes.iter().find(|m| m.current) {
+                let (mw, mh) = m.dimensions;
+                if mw > 0 && mh > 0 {
+                    let rot = matches!(info.transform, wl_output::Transform::_90 | wl_output::Transform::_270 | wl_output::Transform::Flipped90 | wl_output::Transform::Flipped270);
+                    return if rot { (mh, mw) } else { (mw, mh) };
+                }
+            }
+        }
+        (lw, lh)
     }
     /// монитор, на котором сейчас работает человек
     pub fn focus_out(&self) -> String {

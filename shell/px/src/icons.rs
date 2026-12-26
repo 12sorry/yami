@@ -105,11 +105,9 @@ impl Icons {
                     continue;
                 }
                 let Some((_, m)) = ini.iter().find(|(n, _)| *n == d) else { continue };
-                let size = m.get("Size").and_then(|s| s.parse().ok()).unwrap_or(48);
+                let size: i32 = m.get("Size").and_then(|s| s.parse().ok()).unwrap_or(48);
                 let scale: i32 = m.get("Scale").and_then(|s| s.parse().ok()).unwrap_or(1);
-                if scale != 1 {
-                    continue;
-                }
+                let eff = size.saturating_mul(scale.clamp(1, 8));
                 let ctx = m.get("Context").map(|s| s.as_str()).unwrap_or("");
                 if !matches!(ctx, "Applications" | "Apps" | "Status" | "Devices" | "Places" | "Actions" | "Panel" | "Categories" | "") {
                     continue;
@@ -118,7 +116,7 @@ impl Icons {
                 for r in &roots {
                     let path = r.join(&t).join(&d);
                     if path.is_dir() {
-                        ic.dirs.push(ThemeDir { path, size, scalable, theme: n });
+                        ic.dirs.push(ThemeDir { path, size: eff, scalable, theme: n });
                     }
                 }
             }
@@ -1058,5 +1056,36 @@ mod tests {
         assert!(super::svg(evil, 0).is_none());
         assert!(super::svg(evil, -10).is_none());
         assert!(super::svg(evil, 99999).is_none());
+    }
+
+    #[test]
+    fn scale2_dir_uses_effective_size() {
+        use std::fs;
+        let tmp = std::env::temp_dir().join(format!("yami-icons-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let d1 = tmp.join("mytheme/16x16/apps");
+        let d2 = tmp.join("mytheme/16x16@2x/apps");
+        fs::create_dir_all(&d1).unwrap();
+        fs::create_dir_all(&d2).unwrap();
+        fs::write(tmp.join("mytheme/index.theme"), "[Icon Theme]\nName=MyTheme\nDirectories=16x16/apps,16x16@2x/apps\n\n[16x16/apps]\nSize=16\nScale=1\nContext=Applications\n\n[16x16@2x/apps]\nSize=16\nScale=2\nContext=Applications\n").unwrap();
+        fs::write(d1.join("foo.png"), b"").unwrap();
+        fs::write(d2.join("foo.png"), b"").unwrap();
+
+        let prev = std::env::var_os("XDG_DATA_HOME");
+        std::env::set_var("XDG_DATA_HOME", &tmp);
+        // XDG_DATA_HOME/icons
+        let _ = fs::remove_dir_all(tmp.join("icons"));
+        fs::create_dir_all(tmp.join("icons")).unwrap();
+        fs::rename(tmp.join("mytheme"), tmp.join("icons/mytheme")).unwrap();
+        let mut ic = super::Icons::new("mytheme");
+        let p32 = ic.find("foo", 32);
+        let p16 = ic.find("foo", 16);
+        match prev {
+            Some(v) => std::env::set_var("XDG_DATA_HOME", v),
+            None => std::env::remove_var("XDG_DATA_HOME"),
+        }
+        let _ = fs::remove_dir_all(&tmp);
+        assert!(p16.is_some_and(|p| p.to_string_lossy().contains("16x16/apps")));
+        assert!(p32.is_some_and(|p| p.to_string_lossy().contains("16x16@2x/apps")));
     }
 }

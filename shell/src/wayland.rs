@@ -271,8 +271,12 @@ impl Dispatch<frac::WpFractionalScaleV1, u32> for App {
             }
         } else if let Some(s) = app.surfs.get_mut(id) {
             if s.scale != v {
+                let is_wall = s.kind == SKind::Wall;
                 s.scale = v;
                 s.dirty = true;
+                if is_wall {
+                    app.sync_wall();
+                }
             }
         }
     }

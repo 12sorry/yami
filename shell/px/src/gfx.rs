@@ -104,9 +104,13 @@ pub struct Canvas<'a> {
     pub buf: &'a mut [u32],
     pub w: i32,
     pub h: i32,
+    pw: i32,
+    ph: i32,
+    scale: f64,
     pub ox: i32,
     pub oy: i32,
     clip: R,
+    pclip: R,
     clips: Vec<R>,
     /// общая прозрачность (ступенчатое появление панелей)
     pub opacity: f32,
@@ -271,8 +275,82 @@ fn hash(x: i32, y: i32) -> u32 {
 
 impl<'a> Canvas<'a> {
     pub fn new(buf: &'a mut [u32], w: i32, h: i32) -> Canvas<'a> {
-        let (w, h) = if w > 0 && h > 0 && (w as usize).checked_mul(h as usize).is_some_and(|n| n <= buf.len()) { (w, h) } else { (0, 0) };
-        Canvas { buf, w, h, ox: 0, oy: 0, clip: R::new(0, 0, w, h), clips: vec![], opacity: 1.0, blur: vec![], reach: 0, shade: C(SHADE.load(std::sync::atomic::Ordering::Relaxed)), text_shade: None, style: crate::style::current() }
+        Self::scaled(buf, w, h, w, h, 1.0)
+    }
+
+    pub fn scaled(buf: &'a mut [u32], w: i32, h: i32, pw: i32, ph: i32, scale: f64) -> Canvas<'a> {
+        let valid = w > 0 && h > 0 && pw > 0 && ph > 0 && (pw as usize).checked_mul(ph as usize).is_some_and(|n| n <= buf.len());
+        let (w, h, pw, ph) = if valid { (w, h, pw, ph) } else { (0, 0, 0, 0) };
+        let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+        Canvas {
+            buf,
+            w,
+            h,
+            pw,
+            ph,
+            scale,
+            ox: 0,
+            oy: 0,
+            clip: R::new(0, 0, w, h),
+            pclip: R::new(0, 0, pw, ph),
+            clips: vec![],
+            opacity: 1.0,
+            blur: vec![],
+            reach: 0,
+            shade: C(SHADE.load(std::sync::atomic::Ordering::Relaxed)),
+            text_shade: None,
+            style: crate::style::current(),
+        }
+    }
+
+    pub fn scale(&self) -> f64 {
+        self.scale
+    }
+
+    pub fn scale_120(&self) -> u16 {
+        (self.scale * 120.0).round().clamp(12.0, 1200.0) as u16
+    }
+
+    pub fn px(&self, logical: i32) -> i32 {
+        self.px_len(logical)
+    }
+
+    #[inline]
+    fn px_i(&self, v: i32) -> i32 {
+        if self.scale == 1.0 {
+            v
+        } else {
+            (v as f64 * self.scale).round() as i32
+        }
+    }
+
+    #[inline]
+    fn px_len(&self, v: i32) -> i32 {
+        if self.scale == 1.0 {
+            v
+        } else if v <= 0 {
+            0
+        } else {
+            ((v as f64 * self.scale).round() as i32).max(1)
+        }
+    }
+
+    #[inline]
+    fn phys_rect(&self, r: R) -> R {
+        if self.scale == 1.0 {
+            return r;
+        }
+        let x0 = self.px_i(r.x);
+        let y0 = self.px_i(r.y);
+        let x1 = self.px_i(r.x.saturating_add(r.w));
+        let y1 = self.px_i(r.y.saturating_add(r.h));
+        let w = (x1.saturating_sub(x0)).max(i32::from(r.w > 0));
+        let h = (y1.saturating_sub(y0)).max(i32::from(r.h > 0));
+        R::new(x0, y0, w, h)
+    }
+
+    fn sync_pclip(&mut self) {
+        self.pclip = self.phys_rect(self.clip).inter(&R::new(0, 0, self.pw, self.ph));
     }
 
     /// проявление панели: при k клетка видна, если её порог ниже k. Узор — из настроек
@@ -300,7 +378,7 @@ impl<'a> Canvas<'a> {
         if k >= 1.0 {
             return;
         }
-        let r = R::new(r.x + self.ox, r.y + self.oy, r.w, r.h).inter(&R::new(0, 0, self.w, self.h));
+        let r = self.phys_rect(R::new(r.x + self.ox, r.y + self.oy, r.w, r.h)).inter(&R::new(0, 0, self.pw, self.ph));
         if r.empty() {
             return;
         }
@@ -310,7 +388,7 @@ impl<'a> Canvas<'a> {
         if style == Reveal::Fade {
             let m = (k.clamp(0.0, 1.0) * 256.0) as u32;
             for y in r.y..r.bottom() {
-                let row = (y * self.w + r.x) as usize;
+                let row = (y * self.pw + r.x) as usize;
                 for p in &mut self.buf[row..row + r.w as usize] {
                     let v = *p;
                     let rb = (((v & 0x00ff_00ff) * m) >> 8) & 0x00ff_00ff;
@@ -320,7 +398,7 @@ impl<'a> Canvas<'a> {
             }
             return;
         }
-        let cell = (cell * grain).max(1);
+        let cell = self.px_len((cell * grain).max(1)).max(1);
         // порог клетки в 0..256; клетка видна, если порог < lvl
         let lvl = (k.clamp(0.0, 1.0) * 256.0) as i32;
         // три способа, по замерам самый быстрый для своего узора (tools: шелл ~0.2–0.3 мс на
@@ -330,7 +408,7 @@ impl<'a> Canvas<'a> {
             // четыре строки узора на всю ширину — заранее, чтобы в цикле не делить на клетку
             let l = lvl / 16;
             let pat: Vec<Vec<bool>> = (0..4).map(|by| (0..r.w).map(|i| BAYER[by][((i / cell) & 3) as usize] as i32 >= l).collect()).collect();
-            let w = self.w;
+            let w = self.pw;
             for y in r.y..r.bottom() {
                 let hide = &pat[(((y - r.y) / cell) & 3) as usize];
                 let row = (y * w + r.x) as usize;
@@ -360,7 +438,7 @@ impl<'a> Canvas<'a> {
                         keep[(cx * cell) as usize..((cx + 1) * cell).min(r.w) as usize].fill(m);
                     }
                 }
-                let row = (y * self.w + r.x) as usize;
+                let row = (y * self.pw + r.x) as usize;
                 for (p, &m) in self.buf[row..row + r.w as usize].iter_mut().zip(&keep) {
                     *p &= m;
                 }
@@ -382,7 +460,7 @@ impl<'a> Canvas<'a> {
                     }
                 }
             }
-            let row = (y * self.w + r.x) as usize;
+            let row = (y * self.pw + r.x) as usize;
             let line = &mut self.buf[row..row + r.w as usize];
             for &(a, b) in &runs {
                 line[a..b].fill(0);
@@ -393,13 +471,17 @@ impl<'a> Canvas<'a> {
     /// строки развёртки: каждая вторая строка темнее на долю k (только где что-то нарисовано;
     /// предумноженный цвет — множим каналы, альфу не трогаем)
     pub fn scanlines(&mut self, k: f32) {
-        if self.w <= 0 || self.h <= 0 || (self.w as usize).checked_mul(self.h as usize).is_none_or(|n| n > self.buf.len()) {
+        if self.pw <= 0 || self.ph <= 0 || (self.pw as usize).checked_mul(self.ph as usize).is_none_or(|n| n > self.buf.len()) {
             return;
         }
         let m = ((1.0 - k.clamp(0.0, 1.0)) * 256.0) as u32;
-        for y in (1..self.h).step_by(2) {
-            let row = (y * self.w) as usize;
-            for p in &mut self.buf[row..row + self.w as usize] {
+        for y in 0..self.ph {
+            let dark = if self.scale == 1.0 { y & 1 == 1 } else { ((y as f64 / self.scale) as i32) & 1 == 1 };
+            if !dark {
+                continue;
+            }
+            let row = (y * self.pw) as usize;
+            for p in &mut self.buf[row..row + self.pw as usize] {
                 let v = *p;
                 if v >> 24 == 0 {
                     continue;
@@ -442,6 +524,7 @@ impl<'a> Canvas<'a> {
         self.clips.push(self.clip);
         let r = R::new(r.x + self.ox, r.y + self.oy, r.w, r.h);
         self.clip = self.clip.inter(&r);
+        self.sync_pclip();
     }
     /// текущая обрезка в координатах буфера (как у зон Ui)
     pub fn clip_rect(&self) -> R {
@@ -450,6 +533,7 @@ impl<'a> Canvas<'a> {
     pub fn pop_clip(&mut self) {
         if let Some(c) = self.clips.pop() {
             self.clip = c;
+            self.sync_pclip();
         }
     }
 
@@ -466,16 +550,15 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    pub fn fill(&mut self, r: R, c: C) {
-        if c.a() == 0 {
+    fn fill_phys(&mut self, r: R, src: u32) {
+        if src >> 24 == 0 {
             return;
         }
-        let r = R::new(r.x + self.ox, r.y + self.oy, r.w, r.h).inter(&self.clip);
+        let r = r.inter(&self.pclip);
         if r.empty() {
             return;
         }
-        let src = self.eff(c);
-        let w = self.w as usize;
+        let w = self.pw as usize;
         for y in r.y..r.y + r.h {
             let row = y as usize * w;
             if src >> 24 == 255 {
@@ -488,29 +571,36 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    pub fn fill(&mut self, r: R, c: C) {
+        if c.a() == 0 {
+            return;
+        }
+        let pr = self.phys_rect(R::new(r.x + self.ox, r.y + self.oy, r.w, r.h));
+        let src = self.eff(c);
+        self.fill_phys(pr, src);
+    }
+
     /// заменить пиксели (без смешивания) — «дырка» в прозрачность
     pub fn set(&mut self, r: R, c: C) {
-        let r = R::new(r.x + self.ox, r.y + self.oy, r.w, r.h).inter(&self.clip);
+        let r = self.phys_rect(R::new(r.x + self.ox, r.y + self.oy, r.w, r.h)).inter(&self.pclip);
         if r.empty() {
             return;
         }
         let src = c.premul();
-        let w = self.w as usize;
+        let w = self.pw as usize;
         for y in r.y..r.y + r.h {
             let row = y as usize * w;
             self.buf[row + r.x as usize..row + (r.x + r.w) as usize].fill(src);
         }
     }
 
-    /// пиксель с готовой (уже предумноженной) альфой — для текста и картинок
+    /// пиксель в физических координатах с готовой (уже предумноженной) альфой — для текста, углов и картинок
     #[inline]
-    fn put(&mut self, x: i32, y: i32, src: u32) {
-        let x = x + self.ox;
-        let y = y + self.oy;
-        if x < self.clip.x || y < self.clip.y || x >= self.clip.x + self.clip.w || y >= self.clip.y + self.clip.h {
+    fn put_phys(&mut self, x: i32, y: i32, src: u32) {
+        if x < self.pclip.x || y < self.pclip.y || x >= self.pclip.x + self.pclip.w || y >= self.pclip.y + self.pclip.h {
             return;
         }
-        let i = y as usize * self.w as usize + x as usize;
+        let i = y as usize * self.pw as usize + x as usize;
         self.blend_at(i, src);
     }
 
@@ -603,18 +693,20 @@ impl<'a> Canvas<'a> {
 
     /// скруглённый прямоугольник со сглаженными углами
     fn rounded(&mut self, r: R, rad: i32, c: C) {
-        if rad <= 0 {
-            return self.fill(r, c);
+        let pr = self.phys_rect(R::new(r.x + self.ox, r.y + self.oy, r.w, r.h));
+        let prad = self.px_len(rad).min(pr.w / 2).min(pr.h / 2).max(0);
+        let src = self.eff(c);
+        if prad <= 0 {
+            return self.fill_phys(pr, src);
         }
-        self.fill(R::new(r.x, r.y + rad, r.w, r.h - 2 * rad), c);
-        self.fill(R::new(r.x + rad, r.y, r.w - 2 * rad, rad), c);
-        self.fill(R::new(r.x + rad, r.bottom() - rad, r.w - 2 * rad, rad), c);
-        self.round_corners(r, rad, 0, c);
+        self.fill_phys(R::new(pr.x, pr.y + prad, pr.w, pr.h - 2 * prad), src);
+        self.fill_phys(R::new(pr.x + prad, pr.y, pr.w - 2 * prad, prad), src);
+        self.fill_phys(R::new(pr.x + prad, pr.bottom() - prad, pr.w - 2 * prad, prad), src);
+        self.round_corners_phys(pr, prad, 0, src);
     }
 
-    /// четыре угла: кольцо между радиусами rad и inner (0 — сплошной угол)
-    fn round_corners(&mut self, r: R, rad: i32, inner: i32, c: C) {
-        let src = self.eff(c);
+    /// четыре угла в физических координатах: кольцо между радиусами rad и inner (0 — сплошной угол)
+    fn round_corners_phys(&mut self, r: R, rad: i32, inner: i32, src: u32) {
         for j in 0..rad {
             for i in 0..rad {
                 let (dx, dy) = (rad as f32 - i as f32 - 0.5, rad as f32 - j as f32 - 0.5);
@@ -627,10 +719,10 @@ impl<'a> Canvas<'a> {
                     continue;
                 }
                 let p = if cov >= 1.0 { src } else { scale_premul(src, cov) };
-                self.put(r.x + i, r.y + j, p);
-                self.put(r.right() - 1 - i, r.y + j, p);
-                self.put(r.x + i, r.bottom() - 1 - j, p);
-                self.put(r.right() - 1 - i, r.bottom() - 1 - j, p);
+                self.put_phys(r.x + i, r.y + j, p);
+                self.put_phys(r.right() - 1 - i, r.y + j, p);
+                self.put_phys(r.x + i, r.bottom() - 1 - j, p);
+                self.put_phys(r.right() - 1 - i, r.bottom() - 1 - j, p);
             }
         }
     }
@@ -638,21 +730,43 @@ impl<'a> Canvas<'a> {
     /// размытая тень: кольца наружу от панели, под самой панелью её нет (стекло не темнеет)
     fn soft_shadow(&mut self, r: R, rad: i32, spread: i32) {
         let c = self.shade;
-        for i in 1..=spread {
-            let k = (spread - i + 1) as f32 / spread as f32;
-            let ring = c.fade(0.55 * k * k);
-            let o = R::new(r.x - i, r.y - i, r.w + 2 * i, r.h + 2 * i);
-            self.round_ring(o, rad + i, 1, ring);
+        let pr = self.phys_rect(R::new(r.x + self.ox, r.y + self.oy, r.w, r.h));
+        let prad = self.px_len(rad).min(pr.w / 2).min(pr.h / 2).max(0);
+        let pspread = self.px_len(spread).max(1);
+        for i in 1..=pspread {
+            let k = (pspread - i + 1) as f32 / pspread as f32;
+            let ring = self.eff(c.fade(0.55 * k * k));
+            let o = R::new(pr.x - i, pr.y - i, pr.w + 2 * i, pr.h + 2 * i);
+            self.round_ring_phys(o, prad + i, 1, ring);
         }
     }
 
     /// контур толщиной s со скруглёнными углами
     fn round_ring(&mut self, r: R, rad: i32, s: i32, c: C) {
-        self.fill(R::new(r.x + rad, r.y, r.w - 2 * rad, s), c);
-        self.fill(R::new(r.x + rad, r.bottom() - s, r.w - 2 * rad, s), c);
-        self.fill(R::new(r.x, r.y + rad, s, r.h - 2 * rad), c);
-        self.fill(R::new(r.right() - s, r.y + rad, s, r.h - 2 * rad), c);
-        self.round_corners(r, rad, rad - s, c);
+        let pr = self.phys_rect(R::new(r.x + self.ox, r.y + self.oy, r.w, r.h));
+        let prad = self.px_len(rad).min(pr.w / 2).min(pr.h / 2).max(0);
+        let ps = self.px_len(s).max(1);
+        let src = self.eff(c);
+        self.round_ring_phys(pr, prad, ps, src);
+    }
+
+    fn round_ring_phys(&mut self, r: R, rad: i32, s: i32, src: u32) {
+        if s <= 0 || src >> 24 == 0 {
+            return;
+        }
+        let rad = rad.min(r.w / 2).min(r.h / 2).max(0);
+        if rad <= 0 {
+            self.fill_phys(R::new(r.x, r.y, r.w, s), src);
+            self.fill_phys(R::new(r.x, r.bottom() - s, r.w, s), src);
+            self.fill_phys(R::new(r.x, r.y + s, s, (r.h - 2 * s).max(0)), src);
+            self.fill_phys(R::new(r.right() - s, r.y + s, s, (r.h - 2 * s).max(0)), src);
+            return;
+        }
+        self.fill_phys(R::new(r.x + rad, r.y, (r.w - 2 * rad).max(0), s), src);
+        self.fill_phys(R::new(r.x + rad, r.bottom() - s, (r.w - 2 * rad).max(0), s), src);
+        self.fill_phys(R::new(r.x, r.y + rad, s, (r.h - 2 * rad).max(0)), src);
+        self.fill_phys(R::new(r.right() - s, r.y + rad, s, (r.h - 2 * rad).max(0)), src);
+        self.round_corners_phys(r, rad, (rad - s).max(0), src);
     }
 
     pub fn pxbox(&mut self, r: R, st: &BoxStyle) {
@@ -760,11 +874,13 @@ impl<'a> Canvas<'a> {
             return;
         }
         let src = self.eff(c);
-        let size = 7 * cell;
+        let size = self.px_len(7 * cell).clamp(1, 64 * 7);
+        let px = self.px_i(x + self.ox);
+        let py = self.px_i(y + self.oy);
         ICONS.with(|m| {
             let mut m = m.borrow_mut();
-            let key = (name.to_string(), cell);
-            let cov = m.entry(key).or_insert_with(|| icon7(name).map(|rows| smooth_glyph(rows, cell)).unwrap_or_default());
+            let key = (name.to_string(), size);
+            let cov = m.entry(key).or_insert_with(|| icon7(name).map(|rows| smooth_glyph_sized(rows, size)).unwrap_or_default());
             if cov.len() != (size * size) as usize {
                 return;
             }
@@ -772,7 +888,7 @@ impl<'a> Canvas<'a> {
                 for i in 0..size {
                     let v = cov[(j * size + i) as usize];
                     if v > 0 {
-                        self.put(x + i, y + j, if v == 255 { src } else { scale_premul(src, v as f32 / 255.0) });
+                        self.put_phys(px + i, py + j, if v == 255 { src } else { scale_premul(src, v as f32 / 255.0) });
                     }
                 }
             }
@@ -798,35 +914,56 @@ impl<'a> Canvas<'a> {
         self.icon(name, r.x + (r.w - s) / 2, r.y + (r.h - s) / 2, cell, c);
     }
 
-    pub fn image(&mut self, img: &Img, x: i32, y: i32, k: f32) {
+    /// картинка 1:1 в физических пикселях с левым верхним углом в логических (x, y)
+    pub fn image_phys(&mut self, img: &Img, x: i32, y: i32, k: f32) {
         if img.w <= 0 || img.h <= 0 || (img.w as usize).checked_mul(img.h as usize).is_none_or(|n| img.px.len() < n) {
             return;
         }
+        let ox = self.px_i(x + self.ox);
+        let oy = self.px_i(y + self.oy);
+        let c = self.pclip.inter(&R::new(ox, oy, img.w, img.h));
+        if c.empty() {
+            return;
+        }
         let k = k * self.opacity;
-        for j in 0..img.h {
-            for i in 0..img.w {
-                let p = img.px[(j * img.w + i) as usize];
+        for py in c.y..c.bottom() {
+            let j = py - oy;
+            let row = (j * img.w) as usize;
+            for px in c.x..c.right() {
+                let i = px - ox;
+                let p = img.px[row + i as usize];
                 if p >> 24 == 0 {
                     continue;
                 }
                 let p = if k >= 1.0 { p } else { scale_premul(p, k) };
-                self.put(x + i, y + j, p);
+                self.put_phys(px, py, p);
             }
+        }
+    }
+
+    pub fn image(&mut self, img: &Img, x: i32, y: i32, k: f32) {
+        if self.scale == 1.0 {
+            self.image_phys(img, x, y, k);
+        } else {
+            self.image_scaled(img, R::new(x, y, img.w, img.h), k);
         }
     }
 
     /// непрозрачная картинка 1:1 — построчным копированием (замороженный экран)
     pub fn blit(&mut self, img: &Img, x: i32, y: i32) {
+        if self.scale != 1.0 {
+            return self.image_fast(img, R::new(x, y, img.w, img.h));
+        }
         if img.w <= 0 || img.h <= 0 || (img.w as usize).checked_mul(img.h as usize).is_none_or(|n| img.px.len() < n) {
             return;
         }
         let x = x + self.ox;
         let y = y + self.oy;
-        let c = self.clip.inter(&R::new(x, y, img.w, img.h));
+        let c = self.pclip.inter(&R::new(x, y, img.w, img.h));
         if c.empty() {
             return;
         }
-        let w = self.w as usize;
+        let w = self.pw as usize;
         for row in c.y..c.bottom() {
             let sy = (row - y) as usize;
             let sx = (c.x - x) as usize;
@@ -836,22 +973,89 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    /// картинка, растянутая без сглаживания в прямоугольник (обои, обложки)
+    /// картинка, растянутая в прямоугольник r (в сглаженном стиле — билинейно или усреднением по площади)
     pub fn image_scaled(&mut self, img: &Img, r: R, k: f32) {
         if img.w <= 0 || img.h <= 0 || r.empty() || (img.w as usize).checked_mul(img.h as usize).is_none_or(|n| img.px.len() < n) {
             return;
         }
+        let o = self.phys_rect(R::new(r.x + self.ox, r.y + self.oy, r.w, r.h));
+        let d = o.inter(&self.pclip);
+        if d.empty() {
+            return;
+        }
         let k = k * self.opacity;
-        for j in 0..r.h {
-            let sy = (j as i64 * img.h as i64 / r.h as i64) as i32;
-            for i in 0..r.w {
-                let sx = (i as i64 * img.w as i64 / r.w as i64) as i32;
-                let p = img.px[(sy * img.w + sx) as usize];
+        if self.style.smooth && (img.w != o.w || img.h != o.h) {
+            let down = img.w > o.w.saturating_mul(2) || img.h > o.h.saturating_mul(2);
+            let iw = img.w as usize;
+            for py in d.y..d.bottom() {
+                let dy = py - o.y;
+                if down {
+                    let sy0 = (dy as i64 * img.h as i64 / o.h as i64) as i32;
+                    let sy1 = (((dy + 1) as i64 * img.h as i64 + o.h as i64 - 1) / o.h as i64).clamp(sy0 as i64 + 1, img.h as i64) as i32;
+                    for px in d.x..d.right() {
+                        let dx = px - o.x;
+                        let sx0 = (dx as i64 * img.w as i64 / o.w as i64) as i32;
+                        let sx1 = (((dx + 1) as i64 * img.w as i64 + o.w as i64 - 1) / o.w as i64).clamp(sx0 as i64 + 1, img.w as i64) as i32;
+                        let mut s = [0u32; 4];
+                        let mut n = 0u32;
+                        for sy in sy0..sy1 {
+                            let row = sy as usize * iw;
+                            for sx in sx0..sx1 {
+                                let q = img.px[row + sx as usize];
+                                s[0] += q >> 24;
+                                s[1] += (q >> 16) & 255;
+                                s[2] += (q >> 8) & 255;
+                                s[3] += q & 255;
+                                n += 1;
+                            }
+                        }
+                        if n == 0 {
+                            continue;
+                        }
+                        let a = (s[0] + n / 2) / n;
+                        if a == 0 {
+                            continue;
+                        }
+                        let ch = |v: u32| ((v + n / 2) / n).min(a);
+                        let p = a << 24 | ch(s[1]) << 16 | ch(s[2]) << 8 | ch(s[3]);
+                        let p = if k >= 1.0 { p } else { scale_premul(p, k) };
+                        self.put_phys(px, py, p);
+                    }
+                } else {
+                    let fy = ((dy as f32 + 0.5) * img.h as f32 / o.h as f32 - 0.5).clamp(0.0, (img.h - 1) as f32);
+                    let ya = fy as usize;
+                    let yb = (ya + 1).min(img.h as usize - 1);
+                    let ty = ((fy - ya as f32) * 256.0).round() as u32;
+                    let ra = &img.px[ya * iw..ya * iw + iw];
+                    let rb = &img.px[yb * iw..yb * iw + iw];
+                    for px in d.x..d.right() {
+                        let dx = px - o.x;
+                        let fx = ((dx as f32 + 0.5) * img.w as f32 / o.w as f32 - 0.5).clamp(0.0, (img.w - 1) as f32);
+                        let xa = fx as usize;
+                        let xb = (xa + 1).min(img.w as usize - 1);
+                        let tx = ((fx - xa as f32) * 256.0).round() as u32;
+                        let p = bilerp_premul(ra[xa], ra[xb], rb[xa], rb[xb], tx, ty);
+                        if p >> 24 == 0 {
+                            continue;
+                        }
+                        let p = if k >= 1.0 { p } else { scale_premul(p, k) };
+                        self.put_phys(px, py, p);
+                    }
+                }
+            }
+            return;
+        }
+        for py in d.y..d.bottom() {
+            let sy = (((py - o.y) as i64 * img.h as i64 / o.h as i64) as i32).clamp(0, img.h - 1);
+            let row = (sy * img.w) as usize;
+            for px in d.x..d.right() {
+                let sx = (((px - o.x) as i64 * img.w as i64 / o.w as i64) as i32).clamp(0, img.w - 1);
+                let p = img.px[row + sx as usize];
                 if p >> 24 == 0 {
                     continue;
                 }
                 let p = if k >= 1.0 { p } else { scale_premul(p, k) };
-                self.put(r.x + i, r.y + j, p);
+                self.put_phys(px, py, p);
             }
         }
     }
@@ -863,12 +1067,12 @@ impl<'a> Canvas<'a> {
         if img.w <= 0 || img.h <= 0 || r.empty() || (img.w as usize).checked_mul(img.h as usize).is_none_or(|n| img.px.len() < n) {
             return;
         }
-        let o = R::new(r.x + self.ox, r.y + self.oy, r.w, r.h);
-        let d = o.inter(&self.clip);
+        let o = self.phys_rect(R::new(r.x + self.ox, r.y + self.oy, r.w, r.h));
+        let d = o.inter(&self.pclip);
         if d.empty() {
             return;
         }
-        let (w, n, iw) = (self.w as usize, d.w as usize, img.w as usize);
+        let (w, n, iw) = (self.pw as usize, d.w as usize, img.w as usize);
         let same = img.w == o.w;
         let xs: Vec<usize> = if same { vec![] } else { (d.x..d.right()).map(|x| (((x - o.x) as i64 * img.w as i64 / o.w as i64) as usize).min(iw - 1)).collect() };
         let mut prev: Option<(i32, usize)> = None;
@@ -916,13 +1120,15 @@ impl<'a> Canvas<'a> {
 
     fn glyphs(&mut self, fonts: &mut Fonts, face: Face, x: i32, y: i32, s: &str, c: C) -> i32 {
         let col = self.eff(c);
-        let mut pen = x;
-        let base = y + fonts.ascent(face);
+        let scale_120 = self.scale_120();
+        let x0 = self.px_i(x + self.ox);
+        let mut pen = x0;
+        let base = self.px_i(y + self.oy) + fonts.ascent_phys(face, scale_120);
         for ch in s.chars() {
             if ch == '\n' {
                 continue;
             }
-            let g = fonts.glyph(face, ch);
+            let g = fonts.glyph_scaled(face, scale_120, ch);
             if let Some(g) = g {
                 let gx = pen + g.left;
                 let gy = base + g.top;
@@ -933,13 +1139,18 @@ impl<'a> Canvas<'a> {
                             continue;
                         }
                         let p = if cov == 255 { col } else { scale_premul(col, cov as f32 / 255.0) };
-                        self.put(gx + i, gy + j, p);
+                        self.put_phys(gx + i, gy + j, p);
                     }
                 }
                 pen += g.adv;
             }
         }
-        pen - x
+        let adv_p = pen - x0;
+        if self.scale == 1.0 {
+            adv_p
+        } else {
+            (adv_p as f64 / self.scale).ceil() as i32
+        }
     }
 
     /// текст, отцентрированный по вертикали в r; обрезается многоточием по ширине r
@@ -1043,32 +1254,51 @@ pub fn scale_premul(p: u32, k: f32) -> u32 {
     m(24) | m(16) | m(8) | m(0)
 }
 
+#[inline]
+fn bilerp_premul(p00: u32, p10: u32, p01: u32, p11: u32, tx: u32, ty: u32) -> u32 {
+    let itx = 256 - tx;
+    let ity = 256 - ty;
+    let ch = |sh: u32| -> u32 {
+        let top = ((p00 >> sh) & 255) * itx + ((p10 >> sh) & 255) * tx;
+        let bot = ((p01 >> sh) & 255) * itx + ((p11 >> sh) & 255) * tx;
+        ((top * ity + bot * ty + 32768) >> 16).min(255)
+    };
+    let a = ch(24);
+    if a == 0 {
+        return 0;
+    }
+    a << 24 | ch(16).min(a) << 16 | ch(8).min(a) << 8 | ch(0).min(a)
+}
+
 thread_local! {
-    /// сглаженные значки: (имя, клетка) → покрытие; значков в интерфейсе десятки
+    /// сглаженные значки: (имя, физический размер) → покрытие; значков в интерфейсе десятки
     static ICONS: std::cell::RefCell<std::collections::HashMap<(String, i32), Vec<u8>>> = std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
-/// битмап 7×7 → сглаженное покрытие: маска с запасом, размытие и порог (углы круглятся), затем
+/// битмап 7×7 → сглаженное покрытие размером size×size: маска с запасом, размытие и порог (углы круглятся), затем
 /// усреднение до размера значка
-fn smooth_glyph(rows: &[&str; 7], cell: i32) -> Vec<u8> {
+fn smooth_glyph_sized(rows: &[&str; 7], size: i32) -> Vec<u8> {
     const OVER: i32 = 4;
-    let cell = cell.max(1);
-    let n = 7 * cell * OVER;
+    let size = size.max(1);
+    let n = size * OVER;
     let mut mask = vec![0u8; (n * n) as usize];
     for (j, row) in rows.iter().enumerate() {
+        let y0 = j as i32 * n / 7;
+        let y1 = (j as i32 + 1) * n / 7;
         for (i, ch) in row.bytes().enumerate() {
             if ch != b'#' {
                 continue;
             }
-            let (x0, y0) = (i as i32 * cell * OVER, j as i32 * cell * OVER);
-            for y in y0..y0 + cell * OVER {
+            let x0 = i as i32 * n / 7;
+            let x1 = (i as i32 + 1) * n / 7;
+            for y in y0..y1 {
                 let a = (y * n + x0) as usize;
-                mask[a..a + (cell * OVER) as usize].fill(1);
+                mask[a..a + (x1 - x0) as usize].fill(1);
             }
         }
     }
     // сумма по окну (две суммы по осям: окно размером с треть клетки)
-    let rad = (cell * OVER / 3).max(1);
+    let rad = (n / 7 / 3).max(1);
     let wide = 2 * rad + 1;
     let mut acc = vec![0u32; ((n + 1) * (n + 1)) as usize];
     for y in 0..n {
@@ -1083,7 +1313,6 @@ fn smooth_glyph(rows: &[&str; 7], cell: i32) -> Vec<u8> {
         let at = |x: i32, y: i32| acc[(y * (n + 1) + x) as usize];
         at(x1, y1) + at(x0, y0) - at(x0, y1) - at(x1, y0)
     };
-    let size = 7 * cell;
     let mut out = vec![0u8; (size * size) as usize];
     for j in 0..size {
         for i in 0..size {
@@ -1409,5 +1638,67 @@ pub fn overlay_up(src: &[u32], w: i32, h: i32, dst: &mut [u32], pw: i32, ph: i32
                 out[x] = 0xff00_0000 | ch(16) | ch(8) | ch(0);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scaled_canvas_gapless_clip_rounded_and_icons() {
+        for scale in [1.25_f64, 2.0_f64] {
+            let (w, h) = (80, 40);
+            let (pw, ph) = phys(w, h, scale);
+            let mut buf = vec![0u32; (pw * ph) as usize];
+            let mut cv = Canvas::scaled(&mut buf, w, h, pw, ph, scale);
+            cv.style = Style::PLAIN;
+            assert_eq!(cv.px(16), (16.0 * scale).round() as i32);
+
+            // смежные заливки без щелей в 1 физический пиксель
+            cv.fill(R::new(0, 0, 17, 13), C::hex(0xff0000));
+            cv.fill(R::new(17, 0, 19, 13), C::hex(0xff0000));
+            let row0 = &cv.buf[0..(36.0 * scale).round() as usize];
+            assert!(row0.iter().all(|&p| p == 0xffff0000), "gap found at scale {scale}");
+
+            // клип остаётся логическим, но режет по физическим координатам
+            cv.clear(C(0));
+            cv.push_clip(R::new(10, 10, 10, 10));
+            cv.fill(R::new(0, 0, w, h), C::hex(0x00ff00));
+            cv.pop_clip();
+            assert_eq!(cv.buf[0], 0);
+            let mid = ((15.0 * scale).round() as usize) * pw as usize + (15.0 * scale).round() as usize;
+            assert_eq!(cv.buf[mid], 0xff00ff00);
+
+            // скруглённый прямоугольник, гладкая иконка, image_phys, image_scaled, image_fast, scanlines, dissolve
+            cv.clear(C(0));
+            cv.rounded(R::new(2, 2, 30, 20), 6, C::hex(0x336699));
+            cv.icon("speaker", 40, 4, 2, C::hex(0xffffff));
+            let icon_px = Img { w: 4, h: 4, px: vec![0xff00ff00; 16] };
+            cv.image_phys(&icon_px, 60, 4, 1.0);
+            cv.image_scaled(&icon_px, R::new(4, 26, 20, 10), 1.0);
+            cv.image_fast(&icon_px, R::new(30, 26, 20, 10));
+            cv.scanlines(0.2);
+            cv.dissolve_rect_as(R::new(0, 0, w, h), 0.5, 2, Reveal::Fade, 1);
+
+            let nonzero = cv.buf.iter().filter(|&&p| p != 0).count();
+            assert!(nonzero > 0);
+        }
+    }
+
+    #[test]
+    fn smooth_image_scaled_downscale_averages() {
+        let mut px = vec![0u32; 16 * 16];
+        for (i, p) in px.iter_mut().enumerate() {
+            *p = if i % 2 == 0 { 0xffffffff } else { 0xff000000 };
+        }
+        let img = Img { w: 16, h: 16, px };
+        let mut buf = vec![0u32; 4 * 4];
+        let mut cv = Canvas::new(&mut buf, 4, 4);
+        cv.style = Style::PLAIN;
+        cv.image_scaled(&img, R::new(0, 0, 4, 4), 1.0);
+        let p = cv.buf[0];
+        let r = (p >> 16) & 255;
+        assert!(r > 90 && r < 165, "expected averaged gray, got {r}");
     }
 }

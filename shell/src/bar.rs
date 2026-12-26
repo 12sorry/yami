@@ -180,15 +180,17 @@ pub fn tray_icon(ui: &mut Ui, it: &crate::dbus::TrayItem, x: i32, y: i32, pixel:
     let t = ui.t;
     // свой файл программы, потом имя в теме значков, потом её картинка (IconPixmap)
     let name = &it.icon;
+    let psize = ui.cv.px(16);
     // пиксельному — исходник крупнее: сетка усредняется по площади
-    let src = if pixel { 64 } else { 16 };
+    let src = if pixel { (psize * 4).clamp(64, 128) } else { psize };
     let img = it.file.as_ref().and_then(|f| ui.ic.file(std::path::Path::new(f), src)).or_else(|| if name.is_empty() { None } else { ui.ic.get(name, src) }).or_else(|| it.pixmap.clone());
     match img {
         Some(img) if pixel => {
-            let p = ui.ic.pixeled(&img, 16);
-            ui.cv.image(&p, x, y, 1.0);
+            let p = ui.ic.pixeled(&img, psize);
+            ui.cv.image_phys(&p, x, y, 1.0);
         }
-        Some(img) => ui.cv.image(&img, x, y, 1.0),
+        Some(img) if img.w == psize && img.h == psize => ui.cv.image_phys(&img, x, y, 1.0),
+        Some(img) => ui.cv.image_scaled(&img, R::new(x, y, 16, 16), 1.0),
         None => ui.cv.icon("dots", x + 1, y + 1, 2, t.text_dim),
     }
 }
