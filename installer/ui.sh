@@ -198,7 +198,7 @@ welcome() {
       welcome_rows "$(t "диск" "disk" "disco")" "$(t "нужно около {} ГБ, свободно {} ГБ" "about {} GB needed, {} GB free" "cerca de {} GB necessários, {} GB livres" "$gb" "$have")"
     fi
     ((net)) || welcome_rows "$(t "сеть" "network" "rede")" "$WARN$(t "GitHub не отвечает: проверь интернет и нажми enter" "GitHub does not answer: check the internet and press enter" "o GitHub não responde: verifique a internet e pressione enter")$R"
-    if ((COUNT)) && [[ ! -e $STATE/counted && -z ${DO_NOT_TRACK:-} && -z ${YAMI_NO_COUNT:-} ]]; then
+    if ((COUNT)) && [[ -n ${COUNT_URL:-} && ! -e $STATE/counted && -z ${DO_NOT_TRACK:-} && -z ${YAMI_NO_COUNT:-} ]]; then
       welcome_rows "$(t "счётчик" "counter" "contador")" "$(t "один анонимный запрос в конце, без данных (--no-count — без него)" "one anonymous request at the end, no data (--no-count skips it)" "uma requisição anônima no final, sem dados (--no-count desativa)")"
     fi
     ((DRY)) && welcome_rows "--dry-run" "$(t "только покажу план, ничего не изменю" "only showing the plan, nothing changes" "só mostro o plano, nada muda")"

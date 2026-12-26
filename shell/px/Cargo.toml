@@ -6,7 +6,7 @@ version = "3.0.1"
 edition = "2021"
 description = "Canvas, styles, fonts, theme and immediate-mode UI shared by the yami shell and its modules"
 license = "MIT"
-repository = "https://github.com/Trendorin/yami"
+repository = "https://github.com/12sorry/yami"
 publish = false
 
 [features]

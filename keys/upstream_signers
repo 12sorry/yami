@@ -1,0 +1,5 @@
+# Upstream Trendorin signing key used only by installer/modules.sh when fetching
+# external modules (yami-files, yami-view, yami-play, yami-shot, yami-connect,
+# yami-greet, yami-niri) from https://github.com/Trendorin.
+# Do NOT trust this key for self-updates of this fork (see keys/allowed_signers).
+193045225+Trendorin@users.noreply.github.com namespaces="git,yami-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBT1+xwLEYAQEz3AMdzTPm/C9ZFFFP8CTAJ43RKHdUOx

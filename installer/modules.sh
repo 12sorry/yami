@@ -115,8 +115,15 @@ m_fetch() {
   fi
   # подпись проверяется ключами из этой копии шелла: подмена модуля не пройдёт вместе с ним. Засчитывается
   # только подпись ключом из списка («for ИМЯ»): как в обновлениях шелла (update.rs, verify)
-  if ! out="$(LC_ALL=C git -C "$dir" -c gpg.format=ssh -c "gpg.ssh.allowedSignersFile=$ROOT/keys/allowed_signers" -c gpg.minTrustLevel=fully verify-tag "$obj" 2>&1)" ||
-    [[ $out != *'Good "git" signature for '* || $out == *'No principal matched'* ]]; then
+  local signers="$ROOT/keys/allowed_signers" tmp_signers="" rc=0
+  if [[ $YAMI_MODULES_URL == https://github.com/Trendorin && -f $ROOT/keys/upstream_signers ]]; then
+    tmp_signers="$(mktemp)" || return 1
+    { cat "$ROOT/keys/allowed_signers"; printf '\n'; cat "$ROOT/keys/upstream_signers"; } >"$tmp_signers" || { rm -f -- "$tmp_signers"; return 1; }
+    signers="$tmp_signers"
+  fi
+  out="$(LC_ALL=C git -C "$dir" -c gpg.format=ssh -c "gpg.ssh.allowedSignersFile=$signers" -c gpg.minTrustLevel=fully verify-tag "$obj" 2>&1)" || rc=$?
+  [[ -z $tmp_signers ]] || rm -f -- "$tmp_signers"
+  if ((rc != 0)) || [[ $out != *'Good "git" signature for '* || $out == *'No principal matched'* ]]; then
     echo "$repo $tag: the signature does not check out" >&2
     return 1
   fi

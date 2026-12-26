@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # YAMI: the minimal install. One command, from anywhere, as yourself (not root):
 #
-#   bash <(curl -fsSL https://raw.githubusercontent.com/Trendorin/yami/main/install.sh)
+#   bash <(curl -fsSL https://raw.githubusercontent.com/12sorry/yami/main/install.sh)
 #
 # It puts in niri, the yami shell and what the desktop cannot start without. Everything else (files,
 # player, screenshots, login screen, themes) is chosen in the graphical setup at the first login.
@@ -39,7 +39,7 @@ declare +x ROOT_ASKPASS="${SUDO_ASKPASS:-}"
 unset SUDO_ASKPASS
 
 # ── bootstrap: started outside the repo (curl | bash) — fetch it and run from there ──
-YAMI_REPO="${YAMI_REPO:-https://github.com/Trendorin/yami.git}"
+YAMI_REPO="${YAMI_REPO:-https://github.com/12sorry/yami.git}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)"
 if [[ ! -f $ROOT/shell/Cargo.toml || ! -f $ROOT/installer/ui.sh ]]; then
   SRC_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/yami/src"
