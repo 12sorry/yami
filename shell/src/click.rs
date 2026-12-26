@@ -54,7 +54,7 @@ impl App {
             }
             Act::CloseModal => {
                 // крестик мастера не закрывает его сразу: нечаянный щелчок не должен стоить настройки
-                if self.st.welcome.is_some() {
+                if self.st.welcome.active.is_some() {
                     self.welcome_ask();
                 } else {
                     self.close_modal();
@@ -212,7 +212,7 @@ impl App {
             Act::OpenTab(tab) => {
                 self.close_popup();
                 if tab == "bar" {
-                    self.st.bar_ed.page = 1;
+                    self.st.settings.bar_ed.page = 1;
                 }
                 self.open_settings_tab(tab);
             }

@@ -3,9 +3,9 @@
 # files to find where something lives. Usage: tools/map.sh [substring]
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
-shopt -s nullglob
+shopt -s nullglob globstar
 files=(
-  shell/src/*.rs
+  shell/src/**/*.rs
   shell/px/src/*.rs
   shell/agents/src/*.rs
   shell/dev/src/*.rs

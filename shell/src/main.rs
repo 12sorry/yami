@@ -3,118 +3,48 @@
 // заголовки окон в режиме «стол», блокировка. Рисует сам, пикселями, в shm — без тулкитов.
 //
 //   yami-shell                запустить (так зовёт niri)
-//   yami <команда>            то же, что yami-shell <команда>: справка — `yami help` (cmd.rs)
+//   yami <команда>            то же, что yami-shell <команда>: справка — `yami help` (cli/cmd.rs)
 
 pub use yami_px::time as clock;
 pub use yami_px::{font, gfx, icons, theme};
 
-mod agents;
-mod animtab;
+// Ядро шелла
 mod app;
-mod profile;
-mod iconsets;
-mod restyle;
-mod displays;
-mod audio;
-mod backups;
-mod bar;
-mod bartab;
-mod bright;
-mod bttab;
-mod sleep;
-mod camera;
-mod privacy;
-mod catalog;
-mod bundle;
 mod calc;
-mod cli;
-mod clean;
 mod click;
-mod comp;
-mod compcfg;
-mod cmd;
-mod dbus;
-mod ddc;
-mod dirs;
-mod doctor;
-mod dock;
-mod fonttab;
-mod gameboost;
-mod games;
-mod hypr;
-mod hyprcfg;
-mod hyprkeys;
-mod i18n;
 mod config;
-mod control;
-mod curtain;
-mod ipc;
-mod keys;
-mod launcher;
-mod lite;
-mod lyrics;
-mod lock;
-mod login;
-mod media;
-mod menu;
-mod msgs;
-mod net;
-mod nettab;
-mod niri;
-mod niricfg;
-mod notif;
-mod need;
-mod night;
-mod pam;
-mod phone;
-mod phonetab;
-mod panels;
+mod dirs;
+mod i18n;
 mod input;
+mod ipc;
+mod lite;
+mod msgs;
 mod prefs;
-mod proc;
 mod render;
-mod wayland;
-mod plugins;
-mod recolor;
-mod recolor_apps;
-mod recolor_art;
-mod recolor_data;
-mod recolor_math;
-mod recolor_tpl;
-mod reply;
-mod report;
-mod popups;
-mod power;
-mod session;
-mod setclick;
-mod settabs;
-mod skwd;
-mod screenmap;
-mod settings;
-mod shot;
-mod shotcfg;
-mod soundtab;
-mod sway;
-mod sys;
 mod tick;
-mod titles;
 mod ui;
-mod update;
-mod updtab;
-mod upinstall;
-mod wall;
-mod walls;
-mod workspaces;
-mod themetab;
-mod weather;
-mod welcome;
-mod widgets;
-mod wizinst;
-mod wizpages;
-mod wlr;
+mod wayland;
+
+// Подсистемы по областям
+mod cli;
+mod compositor;
+mod panels;
+mod recolor;
+mod services;
+mod settings;
+mod wizard;
+
+// Реэкспорты подмодулей в корень крейта для совместимости существующих путей `crate::<mod>`
+pub(crate) use cli::{clean, cmd, doctor, need, report, shot, update, upinstall};
+pub(crate) use compositor::{comp, compcfg, hypr, hyprcfg, hyprkeys, niri, niricfg, sway, wlr};
+pub(crate) use panels::{bar, control, curtain, dock, launcher, lock, menu, notif, popups, power, reply, titles, wall, walls, widgets};
+pub(crate) use recolor::{bundle, catalog, recolor_apps, recolor_art, recolor_data, recolor_math, recolor_tpl, restyle};
+pub(crate) use services::{agents, audio, bright, camera, dbus, ddc, gameboost, games, login, lyrics, media, net, night, pam, phone, plugins, privacy, proc, profile, session, skwd, sleep, sys, weather, workspaces};
+pub(crate) use settings::{animtab, backups, bartab, bttab, displays, fonttab, iconsets, keys, nettab, phonetab, screenmap, settabs, shotcfg, soundtab, themetab, updtab};
+pub(crate) use wizard::{welcome, wizinst, wizpages};
 
 fn main() {
-    // sudo спрашивает пароль для установки модулей из первой настройки (wizinst.rs)
+    // sudo спрашивает пароль для установки модулей из первой настройки (wizard/wizinst.rs)
     if wizinst::askpass() {
         return;
     }

@@ -298,9 +298,9 @@ impl App {
     pub fn write_fx(&mut self) {
         crate::niricfg::write_yami(&self.st.set);
         // Hyprland (если стоит): его части из тех же настроек
-        crate::hyprcfg::write(&self.st.set, self.st.curtain.is_some());
+        crate::hyprcfg::write(&self.st.set, self.st.privacy.curtain.is_some());
         let p = crate::dirs::niri_dir().join("rules.kdl");
-        let text = self.st.set.fx_kdl(crate::niri::config_level(self.st.niri.level), self.st.curtain.is_some());
+        let text = self.st.set.fx_kdl(crate::niri::config_level(self.st.niri.level), self.st.privacy.curtain.is_some());
         if std::fs::read_to_string(&p).ok().as_deref() != Some(text.as_str()) {
             let _ = config::write_atomic(&p, &text);
         }

@@ -1,0 +1,9 @@
+pub mod comp;
+pub mod compcfg;
+pub mod hypr;
+pub mod hyprcfg;
+pub mod hyprkeys;
+pub mod niri;
+pub mod niricfg;
+pub mod sway;
+pub mod wlr;

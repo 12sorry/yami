@@ -9,17 +9,17 @@ use std::time::{Duration, Instant};
 impl App {
     // ── тик: часы, датчики, файл настроек ───────────────────────────────────
     pub(crate) fn tick_interval(&self) -> Duration {
-        let fast = !self.st.notifs.popups.is_empty() || self.st.osd.is_some() || self.st.field_focus.is_some() || self.st.locked || self.st.modal == Some(Modal::Launcher);
-        let fast = fast || self.st.upd.busy.is_some() || self.st.dock_leave.is_some() || !self.st.dock_bounce.is_empty();
+        let fast = !self.st.notifs.popups.is_empty() || self.st.osd.is_some() || self.st.field_focus.is_some() || self.st.lock.active || self.st.modal == Some(Modal::Launcher);
+        let fast = fast || self.st.upd.busy.is_some() || self.st.dock.leave.is_some() || !self.st.dock.bounce.is_empty();
         let ms = if fast { 100 } else { 1000 };
         // текст песни с метками: следующий тик — к смене строки, а не через секунду
-        let next = self.lyrics_live().then(|| self.st.lyrics.next_in(self.st.media.now_pos())).flatten().map(|s| (s * 1000.0) as u64 + 20);
+        let next = self.lyrics_live().then(|| self.st.media.lyrics.next_in(self.st.media.cur.now_pos())).flatten().map(|s| (s * 1000.0) as u64 + 20);
         Duration::from_millis(next.map_or(ms, |n| n.clamp(40, ms)))
     }
 
     /// всплывашка показывает текст песни с метками времени, и трек играет
     fn lyrics_live(&self) -> bool {
-        self.st.lyrics.synced && self.st.media.playing() && matches!(crate::popups::media_view(&self.st), "lyrics" | "both") && self.st.popup_is("media")
+        self.st.media.lyrics.synced && self.st.media.cur.playing() && matches!(crate::popups::media_view(&self.st), "lyrics" | "both") && self.st.popup_is("media")
     }
 
     /// батарея садится: одно уведомление на 10% и одно на 5%, пока не поставят на зарядку
@@ -48,9 +48,9 @@ impl App {
         }
         // текст песни: звучит следующая строка — перерисовать
         if self.lyrics_live() {
-            let at = self.st.lyrics.now(self.st.media.now_pos());
-            if at != self.st.lyrics.shown {
-                self.st.lyrics.shown = at;
+            let at = self.st.media.lyrics.now(self.st.media.cur.now_pos());
+            if at != self.st.media.lyrics.shown {
+                self.st.media.lyrics.shown = at;
                 self.dirty(&SKind::Popup);
             }
         }
@@ -58,7 +58,7 @@ impl App {
         let blink = (self.st.started.elapsed().as_millis() / 500).is_multiple_of(2);
         if blink != self.st.blink {
             self.st.blink = blink;
-            if self.st.field_focus.is_some() || self.st.locked || self.st.modal == Some(Modal::Launcher) {
+            if self.st.field_focus.is_some() || self.st.lock.active || self.st.modal == Some(Modal::Launcher) {
                 self.dirty(&SKind::Modal);
                 self.dirty_where(|k| matches!(k, SKind::Widget(_) | SKind::Popup));
                 for l in self.lock_surfs.iter_mut() {
@@ -84,11 +84,11 @@ impl App {
                 self.st.rss = crate::sys::self_mem_mb();
             }
             // вкладка скриншотов показывает файл yami-shot: он мог поменять его сам
-            if self.st.modal == Some(Modal::Settings) && self.st.shot_cfg.fresh() {
+            if self.st.modal == Some(Modal::Settings) && self.st.settings.shot_cfg.fresh() {
                 self.dirty(&SKind::Modal);
             }
             // плеер во всплывашке: время и полоса позиции идут (с эквалайзером их двигают его кадры)
-            if crate::popups::shows_player(&self.st) && self.st.media.playing() && !crate::popups::shows_viz(&self.st) {
+            if crate::popups::shows_player(&self.st) && self.st.media.cur.playing() && !crate::popups::shows_viz(&self.st) {
                 self.dirty(&SKind::Popup);
             }
             let lt = local_now();

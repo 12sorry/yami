@@ -124,7 +124,7 @@ impl crate::app::App {
             "lock" => self.lock_now(),
             "bar" => self.toggle_bar(),
             "stacking" => {
-                if self.st.locked {
+                if self.st.lock.active {
                     return;
                 }
                 let on = !self.st.niri.stacking;
@@ -136,7 +136,7 @@ impl crate::app::App {
                 self.dirty_all();
             }
             "minimize" => {
-                if self.st.locked {
+                if self.st.lock.active {
                     return;
                 }
                 if let Some(id) = self.st.niri.focused_win().map(|w| w.id) {
@@ -144,12 +144,12 @@ impl crate::app::App {
                 }
             }
             "restore" => {
-                if !self.st.locked {
+                if !self.st.lock.active {
                     self.st.niri.restore_last();
                 }
             }
             "edit" => {
-                if self.st.locked {
+                if self.st.lock.active {
                     return;
                 }
                 self.close_all();
@@ -167,14 +167,14 @@ impl crate::app::App {
             }
             // под замком quit/restart снимают ext-session-lock (на Hyprland — «lockscreen app died»)
             "quit" => {
-                if !self.st.locked {
+                if !self.st.lock.active {
                     self.quit = true;
                 }
             }
             // «жив ли шелл» для install.sh и deploy.sh: ответ сокета, ничего не делает
             "ping" => {}
             "restart" => {
-                if !self.st.locked {
+                if !self.st.lock.active {
                     self.restart = true;
                 }
             }
@@ -188,7 +188,7 @@ impl crate::app::App {
             c if c.starts_with("settings ") => self.open_settings_tab(c[9..].trim()),
             // снимает отдельная программа: второй запуск закрывает открытый оверлей (yami-shot)
             c if c == "screenshot" || c.starts_with("screenshot ") => {
-                if self.st.locked {
+                if self.st.lock.active {
                     return;
                 }
                 if !crate::proc::have("yami-shot") {
@@ -205,7 +205,7 @@ impl crate::app::App {
             c if c.starts_with("bright ") => self.bright_cmd(&c[7..]),
             // панель управления (#39): Mod+A, модуль бара `control`, ПКМ по бару
             "control" => {
-                if self.st.locked {
+                if self.st.lock.active {
                     return;
                 }
                 // открыта она или её страница — закрыть; иначе — как `popup control`, у бара на любом краю
@@ -216,7 +216,7 @@ impl crate::app::App {
                 }
             }
             c if c.starts_with("popup ") => {
-                if self.st.locked {
+                if self.st.lock.active {
                     return;
                 }
                 let kind = crate::popups::KINDS.iter().copied().find(|k| *k == &c[6..]).unwrap_or("sys");
@@ -229,12 +229,12 @@ impl crate::app::App {
             // свои обои: путь; без пути — пиксельные из палитры
             c if c == "wallpaper" || c.starts_with("wallpaper ") => self.set_wall(&c["wallpaper".len()..]),
             c if c == "curtain" || c.starts_with("curtain ") => {
-                if !self.st.locked {
+                if !self.st.lock.active {
                     self.curtain_cmd(&c["curtain".len()..]);
                 }
             }
             "cast-hide"
-                if !self.st.locked => {
+                if !self.st.lock.active => {
                     self.cast_pick();
                 }
             _ => {}
@@ -244,7 +244,7 @@ impl crate::app::App {
     /// настройки на вкладке (`yami open settings:keys`, карточка обновления)
     pub fn open_settings_tab(&mut self, tab: &str) {
         let Some(t) = crate::settings::find(tab).map(|x| x.id) else { return };
-        self.st.stab = t;
+        self.st.settings.tab = t;
         if self.st.modal != Some(Modal::Settings) {
             self.toggle_modal(Modal::Settings, false);
         } else {

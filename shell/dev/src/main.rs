@@ -16,10 +16,10 @@ mod docs;
 mod flake;
 mod i18n;
 mod shots;
-#[path = "../../src/recolor_data.rs"]
+#[path = "../../src/recolor/recolor_data.rs"]
 #[allow(dead_code)]
 mod recolor_data;
-#[path = "../../src/recolor_math.rs"]
+#[path = "../../src/recolor/recolor_math.rs"]
 #[allow(dead_code)]
 mod recolor_math;
 

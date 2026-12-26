@@ -54,13 +54,13 @@ impl App {
                 if touched && self.st.started.elapsed() > Duration::from_millis(2500) {
                     self.show_osd("volume");
                 }
-                let tab = self.st.modal == Some(Modal::Settings) && self.st.stab == "sound";
+                let tab = self.st.modal == Some(Modal::Settings) && self.st.settings.tab == "sound";
                 self.dirty_where(|k| matches!(k, SKind::Bar | SKind::Popup | SKind::Osd) || (tab && *k == SKind::Modal));
             }
             Msg::Viz(v) => {
                 // ~30 раз в секунду: перерисовать только то, где эквалайзер (всплывашка с плеером,
                 // виджет музыки, бар с модулем media), а не все бары и виджеты на всех мониторах
-                self.st.viz = v;
+                self.st.media.viz = v;
                 let (s, pop) = (&self.st.set, crate::popups::shows_viz(&self.st));
                 let bar = s.on_bar("media") && s.media_viz != "off";
                 let ws: Vec<u32> = s.widgets.iter().filter(|w| w.on && w.kind == "media").map(|w| w.id).collect();
@@ -81,15 +81,15 @@ impl App {
             Msg::Backups(l, r) => self.bak_got(l, r),
             Msg::Lyrics(l) => {
                 // ответ на прошлый трек — мимо
-                if l.key == self.st.lyrics.key {
-                    self.st.lyrics = l;
+                if l.key == self.st.media.lyrics.key {
+                    self.st.media.lyrics = l;
                     // текста нет — всплывашка показывает обложку, и эквалайзеру нужен звук
                     self.viz_sync();
                     self.dirty(&SKind::Popup);
                 }
             }
             Msg::Art(url, img) => {
-                self.st.art.insert(url, img.map(std::rc::Rc::new));
+                self.st.media.art.insert(url, img.map(std::rc::Rc::new));
                 self.dirty_where(|k| matches!(k, SKind::Popup | SKind::Widget(_)));
             }
             Msg::Notif(n) => self.on_notif(n),
@@ -109,7 +109,7 @@ impl App {
             }
             Msg::TrayMenu(svc, items) => self.open_tray_menu(&svc, items),
             Msg::Net(n) => {
-                let tab = self.st.modal == Some(Modal::Settings) && self.st.stab == "net";
+                let tab = self.st.modal == Some(Modal::Settings) && self.st.settings.tab == "net";
                 // сети не хватило пароля — поле под ней, курсор в нём
                 if !n.ask.is_empty() && (self.st.popup_is("net") || tab) {
                     self.st.wifi_target = n.ask.clone();
@@ -128,7 +128,7 @@ impl App {
                 self.bt_turned_on(&b);
                 self.st.bt = b;
                 let widget = self.st.set.widgets.iter().any(|w| w.on && w.kind == "bt");
-                let tab = self.st.modal == Some(Modal::Settings) && self.st.stab == "bt";
+                let tab = self.st.modal == Some(Modal::Settings) && self.st.settings.tab == "bt";
                 self.dirty_where(|k| matches!(k, SKind::Popup | SKind::Bar) || (widget && matches!(k, SKind::Widget(_))) || (tab && *k == SKind::Modal));
             }
             Msg::Bright(v, show) => {
@@ -149,14 +149,14 @@ impl App {
             Msg::Mic(v) => {
                 // модуль убрали, пока нить спрашивала — не показывать
                 let v = if crate::audio::WANT_REC.load(std::sync::atomic::Ordering::Relaxed) { v } else { vec![] };
-                if v != self.st.mic {
-                    self.st.mic = v;
+                if v != self.st.privacy.mic {
+                    self.st.privacy.mic = v;
                     self.privacy_dirty();
                 }
             }
             Msg::Camera(v) => {
-                if v != self.st.camera {
-                    self.st.camera = v;
+                if v != self.st.privacy.camera {
+                    self.st.privacy.camera = v;
                     self.privacy_dirty();
                 }
             }
@@ -209,31 +209,31 @@ impl App {
             Msg::Theme => {
                 self.sync_wall();
                 self.res.icons.drop_cache();
-                self.st.restyle = crate::restyle::load();
+                self.st.settings.restyle = crate::restyle::load();
                 self.dirty(&SKind::Modal);
             }
             Msg::Install(e) => self.on_install(e),
             Msg::NiriLink(s, note) => {
-                self.st.niri_link = s;
-                self.st.niri_note = note;
+                self.st.settings.niri_link = s;
+                self.st.settings.niri_note = note;
                 // первая настройка показывает, что ещё запускает конфиг: он мог поменяться
-                if self.st.welcome.is_some() {
+                if self.st.welcome.active.is_some() {
                     let others = crate::compcfg::others();
-                    if let Some(w) = self.st.welcome.as_mut() {
+                    if let Some(w) = self.st.welcome.active.as_mut() {
                         w.others = others;
                     }
                 }
                 self.dirty(&SKind::Modal);
             }
             Msg::Restyled => {
-                self.st.restyle = crate::restyle::load();
+                self.st.settings.restyle = crate::restyle::load();
                 self.dirty(&SKind::Modal);
             }
             Msg::Sets(b) => {
-                self.st.sets_busy = false;
+                self.st.settings.sets_busy = false;
                 // настройки успели закрыться — превью не нужны
                 if self.st.modal == Some(Modal::Settings) {
-                    self.st.sets = Some(*b);
+                    self.st.settings.sets = Some(*b);
                     self.dirty(&SKind::Modal);
                 }
             }

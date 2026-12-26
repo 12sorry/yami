@@ -119,8 +119,8 @@ impl SessionLockHandler for App {
         self.sleep_locked();
         self.lock = None;
         self.drop_lock_surfs();
-        self.st.locked = false;
-        self.st.lock_field.wipe();
+        self.st.lock.active = false;
+        self.st.lock.field.wipe();
         crate::lock::flag(false);
     }
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: SessionLockSurface, c: SessionLockSurfaceConfigure, _: u32) {
@@ -173,7 +173,7 @@ impl SeatHandler for App {
             self.press = None;
             self.mdrag = None;
             self.tdrag = None;
-            self.st.seek = None;
+            self.st.media.seek = None;
         }
     }
     fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {

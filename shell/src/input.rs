@@ -130,7 +130,7 @@ impl App {
                     match self.surf_kind(sid) {
                         Some(SKind::Dim) if self.st.modal == Some(Modal::Walls) => self.walls_back(),
                         // щелчок мимо мастера не закрывает его: сначала вопрос
-                        Some(SKind::Dim) if self.st.welcome.is_some() => self.welcome_ask(),
+                        Some(SKind::Dim) if self.st.welcome.active.is_some() => self.welcome_ask(),
                         Some(SKind::Dim) => self.close_modal(),
                         Some(SKind::Catcher) => {
                             self.close_popup();
@@ -210,8 +210,8 @@ impl App {
             Act::AppVol(i) => audio::set_stream(i, frac as f64),
             Act::MediaSeek => {
                 // остальные карточки плеера догонят при отпускании (on_drag_end)
-                if self.st.seek != Some(frac) {
-                    self.st.seek = Some(frac);
+                if self.st.media.seek != Some(frac) {
+                    self.st.media.seek = Some(frac);
                     self.mark(sid);
                 }
             }
@@ -312,9 +312,9 @@ impl App {
         if matches!(p.act, Act::SModDrag(..) | Act::SModNew(_)) {
             self.bar_drop();
         }
-        if let (Act::MediaSeek, Some(f)) = (&p.act, self.st.seek.take()) {
+        if let (Act::MediaSeek, Some(f)) = (&p.act, self.st.media.seek.take()) {
             // одна перемотка на отпускание, а не процесс playerctl на каждое движение
-            let m = &mut self.st.media;
+            let m = &mut self.st.media.cur;
             if m.length > 0.0 {
                 m.pos = f as f64 * m.length;
                 m.at = Instant::now();
@@ -355,7 +355,7 @@ impl App {
 
     // ── клавиатура ──────────────────────────────────────────────────────────
     pub(crate) fn on_key(&mut self, e: &KeyEvent) {
-        if self.st.locked {
+        if self.st.lock.active {
             self.lock_key(e);
             return;
         }

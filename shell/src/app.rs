@@ -235,6 +235,129 @@ pub struct Popup {
     pub back: Option<&'static str>,
 }
 
+/// Состояние экрана блокировки (`ext-session-lock`).
+pub struct LockState {
+    pub active: bool,
+    pub field: Field,
+    pub status: String,
+    pub fails: u32,
+    pub shake: Option<Instant>,
+}
+
+/// Состояние панели дока (наведение, отскок при запуске, индикатор корзины).
+pub struct DockState {
+    pub hover: bool,
+    pub leave: Option<Instant>,
+    pub bounce: Vec<(String, Instant)>,
+    /// наведение в доке для анимации: (сейчас, до этого, когда сменилось)
+    pub hov: std::cell::Cell<(Option<usize>, Option<usize>, Instant)>,
+    pub trash_full: bool,
+}
+
+/// Индикатор приватности и шторка для трансляций.
+pub struct PrivacyState {
+    pub mic: Vec<String>,
+    pub camera: Vec<String>,
+    pub cast_asked: Vec<(u64, u32)>,
+    /// идёт прицел niri «какое окно спрятать из трансляций»; true — потом вернуть настройки
+    pub cast_pick: Option<bool>,
+    /// шторка для трансляций опущена
+    pub curtain: Option<crate::curtain::Curtain>,
+}
+
+/// Обои рабочего стола, выбор обоев, интеграция skwd-wall и контраст виджетов.
+pub struct WallState {
+    pub img: Option<std::rc::Rc<crate::gfx::Img>>,
+    /// в img лежит уменьшенная копия (wall_park): полная уже у niri
+    pub parked: bool,
+    pub stamp: u64,
+    /// выбор обоев: папка, клетки, миниатюры видимых строк
+    pub walls: crate::walls::Walls,
+    /// skwd-wall: что выбрано, его палитра, где рисует сам (skwd.rs)
+    pub skwd: crate::skwd::Skwd,
+    /// skwd-wall стоит на машине (проверяется при открытии настроек)
+    pub skwd_here: bool,
+    /// виджет без подложки стоит на светлых обоях (widgets.rs, widget_contrast)
+    pub widget_bg: HashMap<u32, bool>,
+}
+
+/// Плееры MPRIS, обложки, тексты песен, визуализатор и перемотка.
+pub struct MediaUi {
+    /// показанный плеер (media_pick_sync), все живые и выбранный в шапке всплывашки (#24)
+    pub cur: media::MediaState,
+    pub players: Vec<media::MediaState>,
+    pub pick: String,
+    pub art: HashMap<String, Option<std::rc::Rc<crate::gfx::Img>>>,
+    /// текст песни текущего трека (#13): ищется, только когда всплывашка его показывает
+    pub lyrics: crate::lyrics::Lyrics,
+    pub viz: Vec<f32>,
+    /// куда тянут полосу позиции (доля трека); перемотка — когда отпустят
+    pub seek: Option<f32>,
+}
+
+/// Погода (Open-Meteo): кеш ответа, статус запроса и поле города.
+pub struct WeatherUi {
+    pub data: crate::weather::Weather,
+    pub busy: bool,
+    pub last_try: Option<Instant>,
+    pub field: Field,
+}
+
+/// Мастер первого запуска и обнаруженные модули.
+pub struct WelcomeUi {
+    /// первая настройка открыта (окно настроек в виде шагов) и пора ли её открыть (первый вход)
+    pub active: Option<crate::welcome::Welcome>,
+    /// мастер закрыт, но не пройден: следующее открытие настроек вернётся в него, на тот же шаг
+    pub parked: Option<crate::welcome::Welcome>,
+    pub due: bool,
+    /// какие модули стоят: вкладки без своего модуля прячутся
+    pub mods_here: crate::welcome::Here,
+}
+
+/// UI-состояние окна настроек: вкладки, прокрутка, поля ввода, пробы окружения и темы.
+pub struct SettingsUi {
+    pub tab: &'static str,
+    /// прокрутка содержимого настроек: сдвиг и вкладка, к которой он относится
+    pub scroll: (i32, &'static str),
+    /// высота содержимого открытой вкладки и списка вкладок с прошлого кадра
+    pub scroll_h: std::cell::Cell<i32>,
+    pub tab_scroll: i32,
+    pub tab_h: std::cell::Cell<i32>,
+    pub hex: Field,
+    pub bar_ed: crate::settings::BarEd,
+    /// образец во вкладке анимаций: группа и когда пошёл (animtab.rs)
+    pub anim_demo: Option<(u8, std::time::Instant)>,
+    /// раздел вкладки «цвет»: 0 — палитра, 1 — свои темы, 2 — программы (#17)
+    pub color_page: u8,
+    /// итог перекраски программ и своих шаблонов (restyle.rs) и слепок папки шаблонов
+    pub restyle: crate::restyle::Status,
+    pub tpl_stamp: Option<u64>,
+    /// наборы значков и курсоров для настроек → вид (None — не собраны), сборка идёт, итог установки своего
+    pub sets: Option<crate::iconsets::Sets>,
+    pub sets_busy: bool,
+    pub sets_note: String,
+    pub themes: Vec<crate::bundle::Card>,
+    pub theme_note: String,
+    /// вкладка «шрифты»: поле «свой шрифт» (#42)
+    pub font_field: Field,
+    pub wall_field: Field,
+    pub game_field: Field,
+    /// координаты для ночного света
+    pub geo_field: Field,
+    /// настройки yami-shot (вкладка «скриншоты»)
+    pub shot_cfg: crate::shotcfg::ShotCfg,
+    pub shot_field: Field,
+    pub float_field: Field,
+    pub cast_field: Field,
+    /// что есть для игр (проверяется при открытии вкладки «игры»)
+    pub game_probe: crate::gameboost::Probe,
+    /// конфиг niri: подключён ли yami (вкладка «система» открылась — tab_probe) и что вышло из кнопки
+    pub niri_link: crate::compcfg::Status,
+    pub niri_note: String,
+    /// экран входа: стоит ли, включён ли greetd, как прошёл последний запуск (вкладка «экран входа»)
+    pub login_probe: crate::login::Probe,
+}
+
 pub struct State {
     pub set: Settings,
     pub t: Theme,
@@ -247,72 +370,25 @@ pub struct State {
     pub bar_hidden: bool,
     pub launcher: launcher::LState,
     pub power_cur: usize,
-    pub stab: &'static str,
-    /// прокрутка содержимого настроек: сдвиг и вкладка, к которой он относится
-    pub sscroll: (i32, &'static str),
-    /// высота содержимого открытой вкладки и списка вкладок с прошлого кадра
-    pub sscroll_h: std::cell::Cell<i32>,
-    pub stab_scroll: i32,
-    pub stab_h: std::cell::Cell<i32>,
-    pub hex: Field,
     pub field_focus: Option<&'static str>,
     pub prof: crate::profile::Prof,
     pub disp: crate::displays::Disp,
-    pub bar_ed: crate::settings::BarEd,
     pub sel_widget: u32,
     pub editing: bool,
     /// к какой линии креста (по x, по y) прилип виджет, который тащат: она горит на сетке
     pub snap_cross: (bool, bool),
     pub notifs: notif::Notifs,
-    /// образец во вкладке анимаций: группа и когда пошёл (animtab.rs)
-    pub anim_demo: Option<(u8, std::time::Instant)>,
     pub osd: Option<(&'static str, Instant)>,
-    /// шторка для трансляций опущена
-    pub curtain: Option<crate::curtain::Curtain>,
-    /// индикатор приватности (privacy.rs): кто пишет микрофон, кто держит камеру, у каких потоков
-    /// PipeWire уже спрошено, кто смотрит
-    pub mic: Vec<String>,
     /// доля яркости экрана (ноутбук; None — подсветки нет или ещё не менялась)
     pub bright: Option<f32>,
     /// внешние мониторы (ddc.rs) и команда клавиши, ждущая их поиска
     pub ddc: crate::ddc::Ddc,
     pub ddc_pending: Option<String>,
-    pub camera: Vec<String>,
-    pub cast_asked: Vec<(u64, u32)>,
     pub audio: audio::AudioState,
-    /// показанный плеер (media_pick_sync), все живые и выбранный в шапке всплывашки (#24)
-    pub media: media::MediaState,
-    pub players: Vec<media::MediaState>,
-    pub media_pick: String,
-    pub art: HashMap<String, Option<std::rc::Rc<crate::gfx::Img>>>,
-    /// текст песни текущего трека (#13): ищется, только когда всплывашка его показывает
-    pub lyrics: crate::lyrics::Lyrics,
-    /// погода (weather.rs): последний ответ, идёт ли запрос, когда спрашивали, поле города
-    pub weather: crate::weather::Weather,
-    pub weather_busy: bool,
-    pub weather_try: Option<Instant>,
-    pub weather_field: Field,
-    /// вкладка «шрифты»: поле «свой шрифт» (#42)
-    pub font_field: Field,
     /// телефон: состояние службы yami-connect и поля вкладки (phone.rs, phonetab.rs)
     pub phone: crate::phone::Phone,
     /// вкладка резервных копий (backups.rs)
     pub bak: crate::backups::Bak,
-    /// вкладка «цвет»: страница «темы», свои темы и последнее действие с ними (themetab.rs)
-    /// раздел вкладки «цвет»: 0 — палитра, 1 — свои темы, 2 — программы (#17)
-    pub color_page: u8,
-    /// итог перекраски программ и своих шаблонов (restyle.rs) и слепок папки шаблонов
-    pub restyle: crate::restyle::Status,
-    pub tpl_stamp: Option<u64>,
-    /// наборы значков и курсоров для настроек → вид (None — не собраны), сборка идёт, итог установки своего
-    pub sets: Option<crate::iconsets::Sets>,
-    pub sets_busy: bool,
-    pub sets_note: String,
-    pub themes: Vec<crate::bundle::Card>,
-    pub theme_note: String,
-    pub viz: Vec<f32>,
-    /// куда тянут полосу позиции (доля трека); перемотка — когда отпустят
-    pub seek: Option<f32>,
     pub net: net::NetState,
     pub bt: net::BtState,
     pub wifi_pass: Field,
@@ -320,68 +396,28 @@ pub struct State {
     /// о низком заряде уже сказали: 1 — на 10%, 2 — на 5%; сбрасывается на зарядке
     pub bat_warn: u8,
     pub tray: Vec<dbus::TrayItem>,
-    pub locked: bool,
-    pub lock_field: Field,
-    pub lock_status: String,
-    pub lock_fails: u32,
-    pub lock_shake: Option<Instant>,
     pub cal_month: i32,
     pub blink: bool,
-    pub wall: Option<std::rc::Rc<crate::gfx::Img>>,
-    /// в wall лежит уменьшенная копия (wall_park): полная уже у niri
-    pub wall_parked: bool,
-    pub wall_stamp: u64,
     pub started: Instant,
     pub rss: f32,
     pub titles: HashMap<u64, crate::titles::TitleGeo>,
-    pub wall_field: Field,
     pub keys: crate::keys::KeysUi,
     pub game: crate::games::GameMode,
-    /// что есть для игр (проверяется при открытии вкладки «игры»)
-    pub game_probe: crate::gameboost::Probe,
-    /// конфиг niri: подключён ли yami (вкладка «система» открылась — tab_probe) и что вышло из кнопки
-    pub niri_link: crate::compcfg::Status,
-    /// первая настройка открыта (окно настроек в виде шагов) и пора ли её открыть (первый вход)
-    pub welcome: Option<crate::welcome::Welcome>,
-    /// мастер закрыт, но не пройден: следующее открытие настроек вернётся в него, на тот же шаг
-    pub welcome_parked: Option<crate::welcome::Welcome>,
-    pub welcome_due: bool,
-    /// какие модули стоят: вкладки без своего модуля прячутся
-    pub mods_here: crate::welcome::Here,
-    pub niri_note: String,
     pub night: crate::night::Night,
     /// модули бара из скриптов (~/.config/yami/scripts)
     pub plugins: crate::plugins::Plugins,
     pub session: crate::session::Session,
-    /// skwd-wall: что выбрано, его палитра, где рисует сам (skwd.rs)
-    pub skwd: crate::skwd::Skwd,
-    /// skwd-wall стоит на машине (проверяется при открытии настроек)
-    pub skwd_here: bool,
-    /// экран входа: стоит ли, включён ли greetd, как прошёл последний запуск (вкладка «экран входа»)
-    pub login_probe: crate::login::Probe,
-    /// виджет без подложки стоит на светлых обоях (widgets.rs, widget_contrast)
-    pub widget_bg: HashMap<u32, bool>,
-    pub game_field: Field,
     /// окно ответа из уведомления
     pub reply: crate::reply::Reply,
-    /// координаты для ночного света
-    pub geo_field: Field,
-    /// настройки yami-shot (вкладка «скриншоты»)
-    pub shot_cfg: crate::shotcfg::ShotCfg,
-    pub shot_field: Field,
-    pub float_field: Field,
-    pub cast_field: Field,
-    /// идёт прицел niri «какое окно спрятать из трансляций»; true — потом вернуть настройки
-    pub cast_pick: Option<bool>,
-    pub dock_hover: bool,
-    pub dock_leave: Option<Instant>,
-    pub dock_bounce: Vec<(String, Instant)>,
-    /// наведение в доке для анимации: (сейчас, до этого, когда сменилось)
-    pub dock_hov: std::cell::Cell<(Option<usize>, Option<usize>, Instant)>,
-    pub trash_full: bool,
     pub upd: crate::update::Upd,
-    /// выбор обоев: папка, клетки, миниатюры видимых строк
-    pub walls: crate::walls::Walls,
+    pub lock: LockState,
+    pub dock: DockState,
+    pub privacy: PrivacyState,
+    pub wall: WallState,
+    pub media: MediaUi,
+    pub weather: WeatherUi,
+    pub welcome: WelcomeUi,
+    pub settings: SettingsUi,
 }
 
 pub struct Press {
@@ -501,103 +537,119 @@ impl State {
             bar_hidden: false,
             launcher: launcher::LState::default(),
             power_cur: 0,
-            stab: "color",
-            sscroll: (0, ""),
-            sscroll_h: Default::default(),
-            stab_scroll: 0,
-            stab_h: Default::default(),
-            hex: Field::default(),
             field_focus: None,
             prof: Default::default(),
             disp: Default::default(),
-            bar_ed: Default::default(),
             sel_widget: 0,
             editing: false,
             snap_cross: (false, false),
             notifs: notif::Notifs::default(),
-            anim_demo: None,
             osd: None,
-            curtain: None,
-            mic: vec![],
             bright: None,
             ddc: Default::default(),
             ddc_pending: None,
-            camera: vec![],
-            cast_asked: vec![],
             audio: audio::AudioState::default(),
-            media: media::MediaState::default(),
-            players: Vec::new(),
-            media_pick: String::new(),
-            art: HashMap::new(),
-            lyrics: Default::default(),
-            weather: crate::weather::cached(),
-            weather_busy: false,
-            weather_try: None,
-            weather_field: Field::default(),
-            font_field: Field::default(),
             phone: Default::default(),
             bak: Default::default(),
-            color_page: 0,
-            restyle: crate::restyle::load(),
-            tpl_stamp: None,
-            sets: None,
-            sets_busy: false,
-            sets_note: String::new(),
-            themes: vec![],
-            theme_note: String::new(),
-            viz: vec![],
-            seek: None,
             net: net::NetState::default(),
             bt: net::BtState::default(),
             wifi_pass: Field::default(),
             wifi_target: String::new(),
             bat_warn: 0,
             tray: vec![],
-            locked: false,
-            lock_field: Field::default(),
-            lock_status: String::new(),
-            lock_fails: 0,
-            lock_shake: None,
             cal_month: 0,
             blink: true,
-            wall: None,
-            wall_parked: false,
-            wall_stamp: 0,
             started: Instant::now(),
             rss: 0.0,
             titles: HashMap::new(),
-            wall_field: Field::default(),
             keys: Default::default(),
             game: Default::default(),
-            game_probe: Default::default(),
-            niri_link: Default::default(),
-            welcome: None,
-            welcome_parked: None,
-            welcome_due: false,
-            mods_here: crate::welcome::Here::probe(),
-            niri_note: String::new(),
             night: Default::default(),
             plugins: Default::default(),
             session: Default::default(),
-            skwd: Default::default(),
-            skwd_here: false,
-            login_probe: Default::default(),
-            widget_bg: HashMap::new(),
-            game_field: Field::default(),
             reply: Default::default(),
-            geo_field: Field::default(),
-            shot_cfg: crate::shotcfg::ShotCfg::load(),
-            shot_field: Field::default(),
-            float_field: Field::default(),
-            cast_field: Field::default(),
-            cast_pick: None,
-            dock_hover: false,
-            dock_leave: None,
-            dock_bounce: vec![],
-            dock_hov: std::cell::Cell::new((None, None, Instant::now())),
-            trash_full: false,
             upd: crate::update::Upd::load(),
-            walls: Default::default(),
+            lock: LockState {
+                active: false,
+                field: Field::default(),
+                status: String::new(),
+                fails: 0,
+                shake: None,
+            },
+            dock: DockState {
+                hover: false,
+                leave: None,
+                bounce: vec![],
+                hov: std::cell::Cell::new((None, None, Instant::now())),
+                trash_full: false,
+            },
+            privacy: PrivacyState {
+                mic: vec![],
+                camera: vec![],
+                cast_asked: vec![],
+                cast_pick: None,
+                curtain: None,
+            },
+            wall: WallState {
+                img: None,
+                parked: false,
+                stamp: 0,
+                walls: Default::default(),
+                skwd: Default::default(),
+                skwd_here: false,
+                widget_bg: HashMap::new(),
+            },
+            media: MediaUi {
+                cur: media::MediaState::default(),
+                players: Vec::new(),
+                pick: String::new(),
+                art: HashMap::new(),
+                lyrics: Default::default(),
+                viz: vec![],
+                seek: None,
+            },
+            weather: WeatherUi {
+                data: crate::weather::cached(),
+                busy: false,
+                last_try: None,
+                field: Field::default(),
+            },
+            welcome: WelcomeUi {
+                active: None,
+                parked: None,
+                due: false,
+                mods_here: crate::welcome::Here::probe(),
+            },
+            settings: SettingsUi {
+                tab: "color",
+                scroll: (0, ""),
+                scroll_h: Default::default(),
+                tab_scroll: 0,
+                tab_h: Default::default(),
+                hex: Field::default(),
+                bar_ed: Default::default(),
+                anim_demo: None,
+                color_page: 0,
+                restyle: crate::restyle::load(),
+                tpl_stamp: None,
+                sets: None,
+                sets_busy: false,
+                sets_note: String::new(),
+                themes: vec![],
+                theme_note: String::new(),
+                font_field: Field::default(),
+                wall_field: Field::default(),
+                game_field: Field::default(),
+                geo_field: Field::default(),
+                shot_cfg: crate::shotcfg::ShotCfg::load(),
+                shot_field: Field::default(),
+                float_field: Field::default(),
+                cast_field: Field::default(),
+                game_probe: Default::default(),
+                niri_link: Default::default(),
+                niri_note: String::new(),
+                login_probe: Default::default(),
+            },
             set,
         }
     }
@@ -746,13 +798,13 @@ pub fn run() {
     dbus::spawn(tx.clone(), app.st.set.agent_notif, app.st.set.agent_tray);
     // первый вход после установки: первая настройка в окне настроек (welcome_tick откроет её, как
     // только есть экран; закрытие снимает метку)
-    app.st.welcome_due = crate::config::state_dir().join("first-run").exists();
+    app.st.welcome.due = crate::config::state_dir().join("first-run").exists();
     // окна паролей, показ экрана и автоподключение — отдельная служба; второй экземпляр выйдет сам
     if crate::proc::have("yami-agents") {
         App::spawn(&["yami-agents".to_string()]);
     }
     // телефон (yami-connect): служба и подписка на её состояние, если модуль стоит
-    app.st.mods_here = crate::welcome::Here::probe();
+    app.st.welcome.mods_here = crate::welcome::Here::probe();
     app.phone_start();
     crate::profile::refresh(None, tx.clone());
     audio::spawn(tx.clone());
@@ -808,7 +860,7 @@ pub fn run() {
         if ev.dispatch(Some(Duration::from_secs(1)), &mut app).is_err() {
             break;
         }
-        if STOP_SIG.load(std::sync::atomic::Ordering::Relaxed) && !app.st.locked {
+        if STOP_SIG.load(std::sync::atomic::Ordering::Relaxed) && !app.st.lock.active {
             app.quit = true;
         }
         app.flush();
@@ -882,7 +934,7 @@ impl App {
     #[allow(clippy::too_many_arguments)]
     pub fn mk(&mut self, kind: SKind, output: &str, layer: Layer, ns: &str, anchor: Anchor, size: (i32, i32), margin: (i32, i32, i32, i32), excl: i32, kb: KeyboardInteractivity) -> u32 {
         // панель поверх опущенной шторки: шторку — выше неё (см. curtain_raise)
-        let over_curtain = layer == Layer::Overlay && !matches!(kind, SKind::Curtain | SKind::CurtainBadge) && self.st.curtain.is_some();
+        let over_curtain = layer == Layer::Overlay && !matches!(kind, SKind::Curtain | SKind::CurtainBadge) && self.st.privacy.curtain.is_some();
         let surface = self.compositor.create_surface(&self.qh);
         let out = self.output_obj(output);
         let ls = self.layer_shell.create_layer_surface(&self.qh, surface, layer, Some(ns), out.as_ref());
@@ -988,7 +1040,7 @@ impl App {
             self.press = None;
             self.mdrag = None;
             self.tdrag = None;
-            self.st.seek = None;
+            self.st.media.seek = None;
         }
     }
     /// закрыть с анимацией (или сразу, если анимации выключены)
@@ -1017,7 +1069,7 @@ impl App {
         // закрывается посреди перемотки (Esc): бегунок — назад к игре; само нажатие живёт до
         // отпускания (тянуть заголовок окна можно и через пересоздание его поверхности)
         if self.press.as_ref().is_some_and(|p| p.sid == id) {
-            self.st.seek = None;
+            self.st.media.seek = None;
         }
     }
     pub fn close_kind(&mut self, k: &SKind) {
