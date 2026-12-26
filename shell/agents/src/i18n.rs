@@ -1,18 +1,19 @@
 // Язык агентов — тот же механизм, что в шелле: надписи по-русски, английский по
-// таблице при отрисовке. Язык берётся из style.json.
-// Третий язык — бразильский португальский: таблица PT_BR (i18n_pt_br.rs) от английского, у tf! —
-// третий шаблон. Какой язык — решает yami_px::i18n (общий выбор для всех программ).
+// таблице locales/en.tsv при отрисовке. Язык берётся из style.json.
+// Остальные языки — таблицы в shell/agents/locales/*.tsv (встроены через include_str!).
+// Какой язык — решает yami_px::i18n (общий выбор для всех программ).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 pub use yami_px::i18n::{code, pt_br, set, translated};
+use yami_px::i18n::{lookup, parse_tsv_static};
 
 /// `shot`: собирать надписи, которые остались без перевода
 static AUDIT: AtomicBool = AtomicBool::new(false);
 static MISSED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// перевод целой надписи (английский по PAIRS, португальский по PT_BR от английского); нет — как есть
+/// перевод целой надписи (английский по locales/en.tsv, остальные — от английского); нет — как есть
 pub fn tr(s: &str) -> &str {
     if !translated() {
         return s;
@@ -74,34 +75,24 @@ macro_rules! tf {
 
 type Map = Vec<(&'static str, &'static str)>;
 
-fn sorted(rows: &'static [(&'static str, &'static str)]) -> Map {
-    let mut v = rows.to_vec();
-    v.sort_unstable_by_key(|&(k, _)| k);
-    v
-}
-
-fn lookup(m: &[(&'static str, &'static str)], k: &str) -> Option<&'static str> {
-    m.binary_search_by_key(&k, |&(x, _)| x).ok().map(|i| m[i].1)
-}
-
 fn table() -> &'static [(&'static str, &'static str)] {
     static T: OnceLock<Map> = OnceLock::new();
-    T.get_or_init(|| sorted(PAIRS))
+    T.get_or_init(|| parse_tsv_static(include_str!("../locales/en.tsv")))
 }
 
 /// таблица текущего языка от английского (португальский и остальные); у русского и английского её нет
 fn lang_table() -> Option<&'static [(&'static str, &'static str)]> {
     static T: [OnceLock<Map>; 6] = [const { OnceLock::new() }; 6];
-    let (i, rows): (usize, &'static [(&'static str, &'static str)]) = match code() {
-        "pt-BR" => (0, PT_BR),
-        "es" => (1, ES),
-        "de" => (2, DE),
-        "fr" => (3, FR),
-        "uk" => (4, UK),
-        "pl" => (5, PL),
+    let (i, raw): (usize, &'static str) = match code() {
+        "pt-BR" => (0, include_str!("../locales/pt_br.tsv")),
+        "es" => (1, include_str!("../locales/es.tsv")),
+        "de" => (2, include_str!("../locales/de.tsv")),
+        "fr" => (3, include_str!("../locales/fr.tsv")),
+        "uk" => (4, include_str!("../locales/uk.tsv")),
+        "pl" => (5, include_str!("../locales/pl.tsv")),
         _ => return None,
     };
-    Some(T[i].get_or_init(|| sorted(rows)))
+    Some(T[i].get_or_init(|| parse_tsv_static(raw)))
 }
 
 /// строка tf! на языке без своего шаблона в коде: out собрана по английскому шаблону en, значения
@@ -112,29 +103,3 @@ pub fn localize(en: &str, out: String) -> String {
         None => out,
     }
 }
-
-include!("i18n_pt_br.rs");
-include!("i18n_es.rs");
-include!("i18n_de.rs");
-include!("i18n_fr.rs");
-include!("i18n_uk.rs");
-include!("i18n_pl.rs");
-
-const PAIRS: &[(&str, &str)] = &[
-    ("enter — подтвердить", "enter — confirm"),
-    ("enter — показать · esc — отмена", "enter — share · esc — cancel"),
-    ("нажми, чтобы ввести пароль", "click to enter the password"),
-    ("нет gio (пакет glib2)", "no gio (the glib2 package)"),
-    ("нет udisksctl (пакет udisks2)", "no udisksctl (the udisks2 package)"),
-    ("нужен пароль", "password required"),
-    ("ок", "ok"),
-    ("окна", "windows"),
-    ("открыть", "open"),
-    ("отмена", "cancel"),
-    ("пароль", "password"),
-    ("показать", "share"),
-    ("проверяю…", "checking…"),
-    ("разблокируй телефон и выбери «передача файлов»", "unlock the phone and choose “file transfer”"),
-    ("что показать", "what to share"),
-    ("экраны", "screens"),
-];

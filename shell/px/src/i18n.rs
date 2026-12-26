@@ -87,6 +87,75 @@ pub fn translated() -> bool {
     LANGUAGE.load(Ordering::Relaxed) != RU
 }
 
+/// Декодировать экранирование TSV (`\n`, `\t`, `\r`, `\\`). Если обратных слешей нет — без аллокации.
+pub fn unescape_tsv(s: &str) -> std::borrow::Cow<'_, str> {
+    if !s.contains('\\') {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some('r') => out.push('\r'),
+                Some('\\') => out.push('\\'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
+/// Закодировать строку для TSV (`\\`, `\n`, `\t`, `\r`).
+pub fn escape_tsv(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// Разобрать встроенный TSV-файл переводов (`ключ<TAB>значение`, комментарии начинаются с `#`).
+/// Пробелы по краям сохраняются. Строки без `\` заимствуются напрямую из `raw`.
+pub fn parse_tsv_static(raw: &'static str) -> Vec<(&'static str, &'static str)> {
+    fn to_static(s: &'static str) -> &'static str {
+        match unescape_tsv(s) {
+            std::borrow::Cow::Borrowed(b) => b,
+            std::borrow::Cow::Owned(o) => Box::leak(o.into_boxed_str()),
+        }
+    }
+    let mut out = Vec::new();
+    for line in raw.split('\n') {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if line.is_empty() || (line.starts_with('#') && !line.contains('\t')) {
+            continue;
+        }
+        let Some((k, v)) = line.split_once('\t') else { continue };
+        out.push((to_static(k), to_static(v)));
+    }
+    out.sort_unstable_by_key(|&(k, _)| k);
+    out
+}
+
+/// Бинарный поиск по отсортированной таблице переводов.
+pub fn lookup(table: &[(&'static str, &'static str)], key: &str) -> Option<&'static str> {
+    table.binary_search_by_key(&key, |&(x, _)| x).ok().map(|i| table[i].1)
+}
+
 /// кнопка языка в настройках по кругу: авто, потом LANGS по порядку
 pub fn next(lang: &str) -> &'static str {
     match index(normalize(lang)) {
@@ -234,5 +303,22 @@ mod tests {
         assert_eq!(refill("{} of {}", "5 from 6", "{} de {}"), None);
         assert_eq!(refill("{}{}", "56", "{}{}"), None);
         assert_eq!(refill("{} files", "5 files", "{} {} Dateien"), None);
+    }
+
+    #[test]
+    fn tsv_roundtrip_and_parse_static() {
+        let raw = "# comment\n\n#{:06x}  from the wallpaper\t#{:06x}  из обоев\n  lead  \t  trail  \r\nquote \"here\"\t\"quoted\" value\nline1\\nline2\ta\\tb\\\\c\nb\tB\na\tA\n";
+        let map = parse_tsv_static(raw);
+        assert_eq!(lookup(&map, "#{:06x}  from the wallpaper"), Some("#{:06x}  из обоев"));
+        assert_eq!(lookup(&map, "  lead  "), Some("  trail  "));
+        assert_eq!(lookup(&map, "quote \"here\""), Some("\"quoted\" value"));
+        assert_eq!(lookup(&map, "line1\nline2"), Some("a\tb\\c"));
+        assert_eq!(lookup(&map, "a"), Some("A"));
+        assert_eq!(lookup(&map, "b"), Some("B"));
+        assert_eq!(lookup(&map, "missing"), None);
+
+        let src = "a\\b\nc\td\re \"q\"";
+        assert_eq!(unescape_tsv(&escape_tsv(src)).as_ref(), src);
+        assert!(matches!(unescape_tsv("plain text"), std::borrow::Cow::Borrowed("plain text")));
     }
 }

@@ -65,53 +65,179 @@ fn code_part(line: &str) -> String {
     out
 }
 
+fn unescape_rust(s: &str) -> String {
+    if !s.contains('\\') {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some('r') => out.push('\r'),
+                Some('"') => out.push('"'),
+                Some('\\') => out.push('\\'),
+                Some('\'') => out.push('\''),
+                Some('0') => out.push('\0'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn escape_tsv(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn unescape_tsv(s: &str) -> String {
+    if !s.contains('\\') {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some('r') => out.push('\r'),
+                Some('\\') => out.push('\\'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn parse_tsv(text: &str) -> Vec<(String, String)> {
+    let mut out = vec![];
+    for line in text.split('\n') {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if line.is_empty() || (line.starts_with('#') && !line.contains('\t')) {
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('\t') {
+            out.push((unescape_tsv(k), unescape_tsv(v)));
+        }
+    }
+    out
+}
+
+fn locales_dir(src: &Path) -> Option<PathBuf> {
+    let d = src.parent()?.join("locales");
+    d.is_dir().then_some(d)
+}
+
+fn lang_file(src: &Path, code: &str) -> PathBuf {
+    let slug = code.to_ascii_lowercase().replace('-', "_");
+    match locales_dir(src) {
+        Some(loc) => loc.join(format!("{slug}.tsv")),
+        None => src.join(format!("i18n_{slug}.rs")),
+    }
+}
+
+fn read_pairs(src: &Path, code: &str) -> Vec<(String, String)> {
+    let p = lang_file(src, code);
+    let text = std::fs::read_to_string(&p).unwrap_or_default();
+    if p.extension().is_some_and(|e| e == "tsv") {
+        parse_tsv(&text)
+    } else {
+        pairs_of(&text)
+    }
+}
+
 fn pairs_of(text: &str) -> Vec<(String, String)> {
-    PAIR.captures_iter(text).map(|m| (m[1].to_string(), m[2].to_string())).collect()
+    PAIR.captures_iter(text).map(|m| (unescape_rust(&m[1]), unescape_rust(&m[2]))).collect()
+}
+
+fn rs_files(dir: &Path) -> Vec<PathBuf> {
+    let mut out = vec![];
+    let Ok(rd) = std::fs::read_dir(dir) else { return out };
+    let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+    entries.sort();
+    for p in entries {
+        if p.is_dir() {
+            out.extend(rs_files(&p));
+        } else if p.extension().is_some_and(|x| x == "rs") {
+            let fname = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            if fname == "i18n.rs" || fname.starts_with("i18n_") {
+                continue;
+            }
+            if fname == "mod.rs" && p.parent().and_then(Path::file_name).is_some_and(|n| n == "i18n") {
+                continue;
+            }
+            out.push(p);
+        }
+    }
+    out
 }
 
 fn check(src: &Path) -> (Vec<String>, usize) {
-    // без таблицы (окно настройки: всё парами прямо в коде) — только проверка строк
-    let has_table = src.join("i18n.rs").exists();
-    let read = |n: &str| if has_table { std::fs::read_to_string(src.join(n)).unwrap_or_default() } else { String::new() };
+    let loc = locales_dir(src);
+    let has_table = loc.as_ref().is_some_and(|d| d.join("en.tsv").exists()) || src.join("i18n.rs").exists();
+    let en_label = if loc.is_some() { "locales/en.tsv" } else { "i18n.rs" };
+    let pt_label = if loc.is_some() { "locales/pt_br.tsv" } else { "i18n_pt_br.rs" };
     let (mut problems, mut seen): (Vec<String>, HashMap<String, String>) = (vec![], HashMap::new());
     let name = src.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    for (ru, en) in pairs_of(&read("i18n.rs")) {
+    let en_pairs = if has_table { read_pairs(src, "en") } else { vec![] };
+    for (ru, en) in en_pairs {
         if let Some(old) = seen.get(&ru) {
             // тот же перевод дважды — мусор в таблице, другой — неясно, какой победит
-            problems.push(format!("{name}/i18n.rs: duplicate key «{ru}»: «{old}» / «{en}»"));
+            problems.push(format!("{name}/{en_label}: duplicate key «{ru}»: «{old}» / «{en}»"));
         }
         if CYR.is_match(&en) && !native(&en) {
-            problems.push(format!("i18n.rs: English value of «{ru}» is Cyrillic: «{en}»"));
+            problems.push(format!("{en_label}: English value of «{ru}» is Cyrillic: «{en}»"));
         }
         seen.insert(ru, en);
     }
     let parent2 = src.parent().and_then(Path::parent).unwrap_or(src);
     let rel = src.strip_prefix(parent2).map(|p| p.display().to_string()).unwrap_or_default();
     let mut portuguese: HashSet<String> = HashSet::new();
-    for (en, pt) in pairs_of(&read("i18n_pt_br.rs")) {
+    let pt_pairs = if has_table { read_pairs(src, "pt-BR") } else { vec![] };
+    for (en, pt) in pt_pairs {
         if portuguese.contains(&en) {
-            problems.push(format!("{rel}/i18n_pt_br.rs: duplicate key «{en}»"));
+            problems.push(format!("{rel}/{pt_label}: duplicate key «{en}»"));
         }
         if CYR.is_match(&pt) && !native(&pt) {
-            problems.push(format!("{rel}/i18n_pt_br.rs: Portuguese of «{en}» is Cyrillic: «{pt}»"));
+            problems.push(format!("{rel}/{pt_label}: Portuguese of «{en}» is Cyrillic: «{pt}»"));
         }
         if fields(&en) != fields(&pt) {
-            problems.push(format!("{rel}/i18n_pt_br.rs: placeholders differ for «{en}»"));
+            problems.push(format!("{rel}/{pt_label}: placeholders differ for «{en}»"));
         }
         portuguese.insert(en);
     }
     for en in seen.values().collect::<BTreeSet<_>>() {
         if !portuguese.contains(en) {
-            problems.push(format!("{rel}/i18n_pt_br.rs: no Portuguese for «{en}»"));
+            problems.push(format!("{rel}/{pt_label}: no Portuguese for «{en}»"));
         }
     }
-    let mut files: Vec<PathBuf> = std::fs::read_dir(src).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "rs")).collect()).unwrap_or_default();
-    files.sort();
-    for f in files {
-        let fname = f.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        if fname == "i18n.rs" || fname.starts_with("i18n_") {
-            continue;
-        }
+    for f in rs_files(src) {
+        let fname = f.strip_prefix(src).unwrap_or(&f).display().to_string();
         let text = std::fs::read_to_string(&f).unwrap_or_default();
         let inline = text.contains("// i18n: inline pairs");
         for (idx, line) in text.lines().enumerate() {
@@ -122,35 +248,35 @@ fn check(src: &Path) -> (Vec<String>, usize) {
             let code = code_part(line);
             if inline {
                 // tf! несёт свой португальский шаблон: каталог нужен только остальным парам
-                let own: HashSet<(String, String)> = TEMPLATE.captures_iter(&code).map(|m| (m[1].to_string(), m[2].to_string())).collect();
+                let own: HashSet<(String, String)> = TEMPLATE.captures_iter(&code).map(|m| (unescape_rust(&m[1]), unescape_rust(&m[2]))).collect();
                 for (p, _) in code.match_indices('"') {
                     let Some(m) = TWO.captures(&code[p..]) else { continue };
-                    let (ru, en) = (m[1].to_string(), m[2].to_string());
+                    let (ru, en) = (unescape_rust(&m[1]), unescape_rust(&m[2]));
                     if has_table && CYR.is_match(&ru) && !en.is_empty() && !CYR.is_match(&en) && !portuguese.contains(&en) && !own.contains(&(ru, en.clone())) {
                         problems.push(format!("{rel}/{fname}:{n}: no Portuguese for the inline «{en}»"));
                     }
                 }
             }
             for m in TEMPLATE.captures_iter(&code) {
-                let (en, pt) = (&m[2], &m[3]);
-                if fields(en) != fields(pt) {
+                let (en, pt) = (unescape_rust(&m[2]), unescape_rust(&m[3]));
+                if fields(&en) != fields(&pt) {
                     problems.push(format!("{rel}/{fname}:{n}: tf! placeholders differ between English and Portuguese"));
                 }
-                if CYR.is_match(pt) {
+                if CYR.is_match(&pt) {
                     problems.push(format!("{rel}/{fname}:{n}: the Portuguese tf! template is Cyrillic"));
                 }
             }
             let lits: Vec<_> = LIT.captures_iter(&code).collect();
             for (j, m) in lits.iter().enumerate() {
-                let s = &m[1];
-                if !CYR.is_match(s) || seen.contains_key(s) {
+                let s = unescape_rust(&m[1]);
+                if !CYR.is_match(&s) || seen.contains_key(&s) {
                     continue;
                 }
                 let whole = m.get(0).map_or(0..0, |x| x.range());
                 if inline {
                     if let Some(next) = lits.get(j + 1) {
                         let nw = next.get(0).map_or(0, |x| x.start());
-                        if !CYR.is_match(&next[1]) && code[whole.end..nw].trim() == "," {
+                        if !CYR.is_match(&unescape_rust(&next[1])) && code[whole.end..nw].trim() == "," {
                             continue;
                         }
                     }
@@ -195,13 +321,9 @@ pub fn run(args: &[String]) -> i32 {
     0
 }
 
-/// языки, которые переводятся по частям: таблица i18n_<код>.rs от английского; строки без перевода
-/// показываются по-английски, проверка только считает процент. Португальский — полный, выше.
+/// языки, которые переводятся по частям: таблица locales/<код>.tsv (или i18n_<код>.rs у модулей)
+/// от английского; строки без перевода показываются по-английски, проверка только считает процент.
 const PARTIAL: &[&str] = &["es", "de", "fr", "uk", "pl"];
-
-fn table_file(code: &str) -> String {
-    format!("i18n_{}.rs", code.to_ascii_lowercase().replace('-', "_"))
-}
 
 fn sorted_fields(s: &str) -> Vec<String> {
     let mut f = fields(s);
@@ -213,16 +335,11 @@ fn sorted_fields(s: &str) -> Vec<String> {
 /// английские шаблоны tf!
 /// самоназвания языков кириллицей (Русский) не переводят
 fn needed(src: &Path) -> BTreeSet<String> {
-    let mut n: BTreeSet<String> = pairs_of(&std::fs::read_to_string(src.join("i18n_pt_br.rs")).unwrap_or_default()).into_iter().map(|p| p.0).filter(|k| !CYR.is_match(k)).collect();
-    let files = std::fs::read_dir(src).map(|rd| rd.flatten().map(|e| e.path()).collect::<Vec<_>>()).unwrap_or_default();
-    for f in files {
-        let name = f.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        if !name.ends_with(".rs") || name.starts_with("i18n") {
-            continue;
-        }
+    let mut n: BTreeSet<String> = read_pairs(src, "pt-BR").into_iter().map(|p| p.0).filter(|k| !CYR.is_match(k)).collect();
+    for f in rs_files(src) {
         let text = std::fs::read_to_string(&f).unwrap_or_default();
         for m in TEMPLATE.captures_iter(&text) {
-            n.insert(m[2].to_string());
+            n.insert(unescape_rust(&m[2]));
         }
     }
     n
@@ -230,18 +347,19 @@ fn needed(src: &Path) -> BTreeSet<String> {
 
 /// ошибки таблицы языка (дубли, другие {поля}, кириллица не в украинском) и сколько нужных строк в ней есть
 fn partial(src: &Path, code: &str, need: &BTreeSet<String>) -> (Vec<String>, usize) {
-    let file = table_file(code);
+    let path = lang_file(src, code);
+    let label = path.display().to_string();
     let mut problems = vec![];
     let mut have: HashSet<String> = HashSet::new();
-    for (en, tr) in pairs_of(&std::fs::read_to_string(src.join(&file)).unwrap_or_default()) {
+    for (en, tr) in read_pairs(src, code) {
         if have.contains(&en) {
-            problems.push(format!("{}/{file}: duplicate key «{en}»", src.display()));
+            problems.push(format!("{label}: duplicate key «{en}»"));
         }
         if sorted_fields(&en) != sorted_fields(&tr) {
-            problems.push(format!("{}/{file}: placeholders differ for «{en}»", src.display()));
+            problems.push(format!("{label}: placeholders differ for «{en}»"));
         }
         if code != "uk" && CYR.is_match(&tr) {
-            problems.push(format!("{}/{file}: «{en}» is Cyrillic: «{tr}»", src.display()));
+            problems.push(format!("{label}: «{en}» is Cyrillic: «{tr}»"));
         }
         have.insert(en);
     }
@@ -254,7 +372,7 @@ fn dir_arg(args: &[String], i: usize) -> PathBuf {
 
 /// строки языка, которых нет в его таблице: «номер<TAB>английский» (номера — для i18n-add)
 fn missing(src: &Path, code: &str) -> Vec<String> {
-    let have: HashSet<String> = pairs_of(&std::fs::read_to_string(src.join(table_file(code))).unwrap_or_default()).into_iter().map(|p| p.0).collect();
+    let have: HashSet<String> = read_pairs(src, code).into_iter().map(|p| p.0).collect();
     needed(src).into_iter().filter(|e| !have.contains(e)).collect()
 }
 
@@ -280,6 +398,8 @@ pub fn add(args: &[String]) -> i32 {
         return installer_add(code, file);
     }
     let src = dir_arg(args, 2);
+    let path = lang_file(&src, code);
+    let is_tsv = path.extension().is_some_and(|e| e == "tsv");
     let list = missing(&src, code);
     let quote = Regex::new(r#"(^|[^\\])""#).unwrap();
     let (mut rows, mut bad) = (vec![], 0);
@@ -298,7 +418,7 @@ pub fn add(args: &[String]) -> i32 {
         let tr = tr.trim_end_matches(['\r', '\n']);
         let why = if tr.trim().is_empty() {
             "empty"
-        } else if quote.is_match(tr) {
+        } else if !is_tsv && quote.is_match(tr) {
             "a bare quote"
         } else if sorted_fields(en) != sorted_fields(tr) {
             "placeholders differ"
@@ -312,15 +432,23 @@ pub fn add(args: &[String]) -> i32 {
             bad += 1;
             continue;
         }
-        rows.push(format!("    (\"{en}\", \"{tr}\"),\n"));
+        if is_tsv {
+            rows.push(format!("{}\t{}\n", escape_tsv(en), escape_tsv(tr)));
+        } else {
+            rows.push(format!("    (\"{en}\", \"{tr}\"),\n"));
+        }
     }
-    let path = src.join(table_file(code));
     let text = std::fs::read_to_string(&path).unwrap_or_default();
-    let Some(end) = text.rfind("];") else {
-        eprintln!("i18n-add: {} has no table", path.display());
-        return 1;
+    let out = if is_tsv {
+        let sep = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
+        format!("{text}{sep}{}", rows.concat())
+    } else {
+        let Some(end) = text.rfind("];") else {
+            eprintln!("i18n-add: {} has no table", path.display());
+            return 1;
+        };
+        format!("{}{}{}", &text[..end], rows.concat(), &text[end..])
     };
-    let out = format!("{}{}{}", &text[..end], rows.concat(), &text[end..]);
     if std::fs::write(&path, out).is_err() {
         eprintln!("i18n-add: cannot write {}", path.display());
         return 1;
@@ -336,7 +464,7 @@ fn coverage(dirs: &[PathBuf]) -> (Vec<String>, String) {
     for code in PARTIAL {
         let (mut got, mut all) = (0, 0);
         for d in dirs {
-            if !d.join(table_file(code)).exists() {
+            if !lang_file(d, code).exists() {
                 continue;
             }
             let need = needed(d);
@@ -500,4 +628,22 @@ fn installer() -> (Vec<String>, String) {
         }
     }
     (problems, if line.is_empty() { String::new() } else { format!("installer {}", line.join(", ")) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rust_and_tsv_escaping_roundtrip() {
+        assert_eq!(unescape_rust(r#"a\"b\\c\nd\te"#), "a\"b\\c\nd\te");
+        let raw = "# header\n\n#{:06x}  from\t#{:06x}  из\n  lead \t trail  \nline1\\nline2\ta\\tb\\\\c\n";
+        let rows = parse_tsv(raw);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0], ("#{:06x}  from".into(), "#{:06x}  из".into()));
+        assert_eq!(rows[1], ("  lead ".into(), " trail  ".into()));
+        assert_eq!(rows[2], ("line1\nline2".into(), "a\tb\\c".into()));
+        let s = "x\\y\nz\tw\"q";
+        assert_eq!(unescape_tsv(&escape_tsv(s)), s);
+    }
 }
